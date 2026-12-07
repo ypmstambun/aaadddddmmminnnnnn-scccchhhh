@@ -9,12 +9,19 @@ import {
   hitungUlangAbsensiDariJam,
   isShiftFleksibel,
   normalizeDate,
+  parseTimeToMinutes,
+  terapkanJamPulangKhusus,
 } from "@/lib/attendance/time-policy";
 import { db, ensureDbInitialized } from "@/lib/db";
+import {
+  bacaDaftarHariKhususDb,
+  cekPersonilSiswaDb,
+} from "@/lib/services/hari-khusus";
 import {
   MAX_WALI_NOTIFICATIONS_PER_IMPORT,
   queueWaliNotification,
 } from "@/lib/services/wa-notification";
+import { cariJamPulangKhususTanggal } from "@/lib/validations/hari-khusus";
 import { validasiBarisImport } from "@/lib/validations/operational";
 
 export interface OfflineImportRow {
@@ -44,6 +51,20 @@ const MONTHS = [
   "Desember",
 ];
 
+function addCalendarDays(dateStr: string, deltaDays: number): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y || 1970, (m || 1) - 1, (d || 1) + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+const PESAN_TOLAK_SOD =
+  "Anda tidak diizinkan mengubah, mengoreksi, atau mengimpor data absensi milik akun Anda sendiri.";
+
+export interface AktorImport {
+  isSuperadmin?: boolean;
+  idKaryawan?: string | null;
+}
+
 function timestamp(date: string, time: string, nextDay = false) {
   const clean = time.trim();
   const parts = clean.split(":");
@@ -52,9 +73,7 @@ function timestamp(date: string, time: string, nextDay = false) {
   const s = parts[2] ? parts[2].slice(0, 2).padStart(2, "0") : "00";
   const normalized = `${h}:${m}:${s}`;
   if (!nextDay) return `${date} ${normalized}`;
-  const value = new Date(`${date}T00:00:00Z`);
-  value.setUTCDate(value.getUTCDate() + 1);
-  return `${value.toISOString().slice(0, 10)} ${normalized}`;
+  return `${addCalendarDays(date, 1)} ${normalized}`;
 }
 
 /**
@@ -127,13 +146,20 @@ async function processRow(
   );
   if (salah) return fail(salah);
   const employeeResult = await transaction.execute({
-    sql: "SELECT id_unik, nama, divisi, id_shift, status_aktif FROM master_data WHERE id_unik = ? OR kode_karyawan = ? LIMIT 1;",
+    sql: "SELECT id_unik, nama, divisi, id_shift, status_aktif, jenis_personil FROM master_data WHERE id_unik = ? OR kode_karyawan = ? LIMIT 1;",
     args: [row.id_unik, row.id_unik],
   });
   const employee = employeeResult.rows[0];
   if (!employee || String(employee.status_aktif) !== "Aktif")
     return fail("Personil tidak ditemukan atau nonaktif.");
   const id = String(employee.id_unik);
+  const daftarHk = await bacaDaftarHariKhususDb(transaction);
+  const adalahSiswa = await cekPersonilSiswaDb(transaction, id);
+  const jamPulangKhusus = cariJamPulangKhususTanggal(
+    date,
+    adalahSiswa,
+    daftarHk,
+  );
   const name = row.nama?.trim() || String(employee.nama);
   const division = row.divisi?.trim() || String(employee.divisi);
   let shiftId = Number(employee.id_shift);
@@ -182,11 +208,22 @@ async function processRow(
         if (diff > 720) diff -= 1440;
         return diDalamJendelaScanMasuk(diff, aturanShiftDariBaris(s));
       }
+      const sIn = parseMin(String(s.jam_masuk || "07:00"));
       const sOut = parseMin(String(s.jam_pulang || "15:00"));
-      let diff = userMin - sOut;
-      if (diff < -720) diff += 1440;
-      if (diff > 720) diff -= 1440;
-      return diff >= -120 && diff <= Number(s.batas_pulang_menit ?? 360);
+      const jpkMin = jamPulangKhusus ? parseMin(jamPulangKhusus) : null;
+      const effOut =
+        jpkMin !== null && sOut > sIn && jpkMin > sIn && jpkMin < sOut
+          ? jpkMin
+          : sOut;
+      let diffStart = userMin - effOut;
+      if (diffStart < -720) diffStart += 1440;
+      if (diffStart > 720) diffStart -= 1440;
+      let diffEnd = userMin - sOut;
+      if (diffEnd < -720) diffEnd += 1440;
+      if (diffEnd > 720) diffEnd -= 1440;
+      return (
+        diffStart >= -120 && diffEnd <= Number(s.batas_pulang_menit ?? 360)
+      );
     };
 
     const matchesBackup = checkShiftMatch(
@@ -240,11 +277,7 @@ async function processRow(
       shiftId = Number(existing.id_shift || shiftId);
       date = String(existing.tanggal || date);
     } else if (!row.jam_masuk && row.jam_pulang) {
-      const prevDate = (() => {
-        const d = new Date(date);
-        d.setDate(d.getDate() - 1);
-        return d.toISOString().slice(0, 10);
-      })();
+      const prevDate = addCalendarDays(date, -1);
       const unclosedPrevRes = await transaction.execute({
         sql: `SELECT * FROM absensi_harian 
               WHERE id_karyawan = ? AND tanggal = ? 
@@ -274,22 +307,33 @@ async function processRow(
   const shiftRowData = shiftResult.rows[0] as
     | Record<string, unknown>
     | undefined;
-  const isOvernightShift = Boolean(
-    shiftRowData?.jam_masuk &&
-      shiftRowData?.jam_pulang &&
-      String(shiftRowData.jam_pulang) < String(shiftRowData.jam_masuk),
+  const shiftInMin = parseTimeToMinutes(String(shiftRowData?.jam_masuk ?? ""));
+  const shiftOutMin = parseTimeToMinutes(
+    String(shiftRowData?.jam_pulang ?? ""),
   );
+  const isOvernightShift =
+    shiftInMin !== null && shiftOutMin !== null && shiftOutMin < shiftInMin;
 
   const checkIn = row.jam_masuk
     ? timestamp(date, row.jam_masuk)
     : hadir
       ? String(existing?.jam_masuk ?? "")
       : "";
-  const inTimeStr = row.jam_masuk || String(shiftRowData?.jam_masuk || "07:00");
+  const effectiveInClock =
+    row.jam_masuk ||
+    (hadir && existing?.jam_masuk
+      ? String(existing.jam_masuk).includes(" ")
+        ? String(existing.jam_masuk).split(" ")[1] || ""
+        : String(existing.jam_masuk)
+      : "");
+  const effectiveInMin = parseTimeToMinutes(effectiveInClock);
+  const outTimeMin = row.jam_pulang ? parseTimeToMinutes(row.jam_pulang) : null;
   const nextDay = Boolean(
     row.jam_pulang &&
-      ((row.jam_masuk && row.jam_pulang < row.jam_masuk) ||
-        (isOvernightShift && row.jam_pulang < inTimeStr)),
+      outTimeMin !== null &&
+      (effectiveInMin !== null
+        ? outTimeMin < effectiveInMin
+        : isOvernightShift && shiftInMin !== null && outTimeMin < shiftInMin),
   );
   const checkOut = row.jam_pulang
     ? timestamp(date, row.jam_pulang, nextDay)
@@ -320,8 +364,9 @@ async function processRow(
   const shiftData = shiftResult.rows[0];
   if (!shiftData) return fail(`Shift #${shiftId} tidak ditemukan.`);
 
-  const aturanShift = aturanShiftDariBaris(
-    shiftData as Record<string, unknown>,
+  const aturanShift = terapkanJamPulangKhusus(
+    aturanShiftDariBaris(shiftData as Record<string, unknown>),
+    jamPulangKhusus,
   );
   const normal = aturanShift.jamKerjaNormalMenit;
   const batasPulang = Number(shiftData?.batas_pulang_menit ?? 360);
@@ -358,10 +403,21 @@ async function processRow(
     }
     if (row.jam_pulang) {
       const userPulangMin = parseTimeMin(row.jam_pulang);
-      let diff = userPulangMin - shiftPulangMin;
-      if (diff < -720) diff += 1440;
-      if (diff > 720) diff -= 1440;
-      if (diff < -120 || diff > batasPulang) {
+      const jpkMin = jamPulangKhusus ? parseTimeMin(jamPulangKhusus) : null;
+      const effPulangMin =
+        jpkMin !== null &&
+        shiftPulangMin > shiftMasukMin &&
+        jpkMin > shiftMasukMin &&
+        jpkMin < shiftPulangMin
+          ? jpkMin
+          : shiftPulangMin;
+      let diffStart = userPulangMin - effPulangMin;
+      if (diffStart < -720) diffStart += 1440;
+      if (diffStart > 720) diffStart -= 1440;
+      let diffEnd = userPulangMin - shiftPulangMin;
+      if (diffEnd < -720) diffEnd += 1440;
+      if (diffEnd > 720) diffEnd -= 1440;
+      if (diffStart < -120 || diffEnd > batasPulang) {
         return fail(
           `Jam pulang (${row.jam_pulang}) di luar rentang jadwal ${shiftData.nama_shift || `Shift ${shiftId}`} (Jam Pulang: ${shiftJamPulang}).`,
         );
@@ -548,8 +604,48 @@ async function processRow(
 export async function prosesImportOffline(
   rows: OfflineImportRow[],
   operator: string,
+  aktor?: AktorImport,
 ) {
   await ensureDbInitialized();
+
+  const ownId = aktor?.idKaryawan?.trim() ?? "";
+  if (aktor && !aktor.isSuperadmin && ownId) {
+    for (const row of rows) {
+      const empKey = row.id_unik?.trim() ?? "";
+      if (!empKey) continue;
+      if (empKey === ownId) {
+        return {
+          sukses: false,
+          forbidden: true,
+          berhasil: 0,
+          gagal: rows.length,
+          notifikasiDiantre: 0,
+          notifikasiDibatasi: false,
+          catatanNotifikasi: "",
+          pesan: PESAN_TOLAK_SOD,
+          results: [],
+        };
+      }
+      const empRes = await db.execute({
+        sql: "SELECT id_unik FROM master_data WHERE (id_unik = ? OR kode_karyawan = ?) LIMIT 1;",
+        args: [empKey, empKey],
+      });
+      const resolvedId = String(empRes.rows[0]?.id_unik ?? "");
+      if (resolvedId && resolvedId === ownId) {
+        return {
+          sukses: false,
+          forbidden: true,
+          berhasil: 0,
+          gagal: rows.length,
+          notifikasiDiantre: 0,
+          notifikasiDibatasi: false,
+          catatanNotifikasi: "",
+          pesan: PESAN_TOLAK_SOD,
+          results: [],
+        };
+      }
+    }
+  }
 
   const results = [];
   const notifikasi: NotifikasiImport = { diantre: 0, dibatasi: false };

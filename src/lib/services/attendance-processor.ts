@@ -23,6 +23,7 @@ import {
   type ShiftTimePolicy,
   type TimeScanDecision,
   tentukanTanggalKerja,
+  terapkanJamPulangKhusus,
 } from "@/lib/attendance/time-policy";
 import type { AttendanceSource, ScanResult } from "@/lib/contracts/scanner";
 import { queueWaliNotification } from "@/lib/services/wa-notification";
@@ -37,6 +38,11 @@ import {
   SCAN_FACE_THRESHOLD_KEY,
   SCAN_FACE_VERIFY_ENABLED_KEY,
 } from "@/lib/validations/face-match";
+import {
+  cariJamPulangKhususTanggal,
+  KUNCI_HARI_KHUSUS,
+  parseDaftarHariKhusus,
+} from "@/lib/validations/hari-khusus";
 import { evaluateHolidayScan } from "@/lib/validations/holiday-whitelist";
 import {
   IP_ALLOWLIST_SETTING_KEY,
@@ -99,9 +105,11 @@ interface EmployeeContext {
   id: string;
   nama: string;
   divisi: string;
+  jenisPersonil: string;
   idShift: number;
   /** Kosong untuk guru/pegawai dan siswa yang NISN-nya belum diisi. */
   nisn: string;
+  isSiswa: boolean;
   row: Row;
 }
 
@@ -116,6 +124,8 @@ interface SessionContext {
   idBackup: string;
   idKaryawanAsal: string;
   tanggalTugas: string;
+  existingSessionId?: string;
+  existingWorkDate?: string;
 }
 
 const DEFAULT_MULTI_SCAN_MINUTES = 5;
@@ -212,7 +222,11 @@ async function processInTransaction(
   }
 
   const masterResult = await transaction.execute({
-    sql: "SELECT m.*, (SELECT s.nisn FROM siswa_data s WHERE s.id_siswa = m.id_unik LIMIT 1) AS nisn_siswa FROM master_data m WHERE m.id_unik = ? OR m.kode_karyawan = ? LIMIT 1;",
+    sql: `SELECT m.*,
+                 (SELECT s.nisn FROM siswa_data s WHERE s.id_siswa = m.id_unik LIMIT 1) AS nisn_siswa,
+                 (LOWER(TRIM(COALESCE(m.jenis_personil, ''))) = 'siswa'
+                  OR EXISTS (SELECT 1 FROM siswa_data s WHERE s.id_siswa = m.id_unik)) AS is_siswa
+          FROM master_data m WHERE m.id_unik = ? OR m.kode_karyawan = ? LIMIT 1;`,
     args: [parsed.idUnik, parsed.idUnik],
   });
   const master = masterResult.rows[0] as Row | undefined;
@@ -230,8 +244,10 @@ async function processInTransaction(
     id: String(master.id_unik),
     nama: String(master.nama),
     divisi: String(master.divisi),
+    jenisPersonil: String(master.jenis_personil ?? ""),
     idShift: Number(master.id_shift),
     nisn: String(master.nisn_siswa ?? "").trim(),
+    isSiswa: Number(master.is_siswa ?? 0) === 1,
     row: master,
   };
   const baseShiftRow = await getShiftRow(transaction, employee.idShift);
@@ -460,7 +476,7 @@ async function processInTransaction(
     sql: `SELECT id_sesi, id_shift, tanggal, jam_masuk, mode_tugas, id_backup, id_karyawan_asal, tanggal_tugas
           FROM absensi_harian
           WHERE id_karyawan = ? AND jam_masuk != '' AND (jam_pulang IS NULL OR jam_pulang = '')
-            AND (sumber IS NULL OR sumber != 'Koreksi Admin')
+            AND COALESCE(status_kehadiran, 'Hadir') IN ('Hadir', 'Terlambat')
           ORDER BY tanggal DESC, jam_masuk DESC;`,
     args: [employee.id],
   });
@@ -480,7 +496,10 @@ async function processInTransaction(
               SET status_absen = 'Belum Pulang',
                   keterangan = CASE WHEN keterangan IS NULL OR keterangan = '' OR keterangan = '-' THEN 'Belum Pulang' ELSE keterangan END,
                   update_terakhir = strftime('%Y-%m-%d %H:%M:%S', 'now', '+7 hours')
-              WHERE id_sesi = ?;`,
+              WHERE id_sesi = ?
+                AND COALESCE(sumber, '') <> 'Koreksi Admin'
+                AND COALESCE(status_kehadiran, 'Hadir') IN ('Hadir', 'Terlambat')
+                AND COALESCE(status_absen, '') <> 'Belum Pulang';`,
         args: [String(candidateOpen.id_sesi)],
       });
       continue;
@@ -499,6 +518,8 @@ async function processInTransaction(
       tanggalTugas: String(
         openSession.tanggal_tugas || openSession.tanggal || "",
       ),
+      existingSessionId: String(openSession.id_sesi),
+      existingWorkDate: String(openSession.tanggal),
     };
     shiftRow = openShiftRow;
   } else {
@@ -511,10 +532,20 @@ async function processInTransaction(
     let backupShiftSamaSelesai = false;
 
     if (replacementBackups.length > 0) {
+      const daftarHk = parseDaftarHariKhusus(settings[KUNCI_HARI_KHUSUS]);
       const baseDate = safeWorkDate(waktuScan, baseShiftRow);
+      const baseJpk = cariJamPulangKhususTanggal(
+        baseDate,
+        employee.isSiswa,
+        daftarHk,
+      );
       const baseIdSesi = `NORMAL-${baseDate.replaceAll("-", "")}-${employee.id}-${employee.idShift}`;
       const baseAttendance = await loadSessionStatus(transaction, baseIdSesi);
-      const normalWindow = evaluateShiftWindow(waktuScan, baseShiftRow);
+      const normalWindow = evaluateShiftWindow(
+        waktuScan,
+        baseShiftRow,
+        baseJpk,
+      );
 
       const kandidatBackup: KandidatBackupSesi[] = [];
       for (const item of replacementBackups) {
@@ -523,7 +554,17 @@ async function processInTransaction(
           transaction,
           backupSessionId,
         );
-        const backupWindow = evaluateShiftWindow(waktuScan, item.shiftRow);
+        const backupDate = safeWorkDate(waktuScan, item.shiftRow);
+        const backupJpk = cariJamPulangKhususTanggal(
+          backupDate,
+          employee.isSiswa,
+          daftarHk,
+        );
+        const backupWindow = evaluateShiftWindow(
+          waktuScan,
+          item.shiftRow,
+          backupJpk,
+        );
         const samaShiftNormal =
           Number(item.row.id_shift_backup) === employee.idShift;
         if (backupAttendance.selesai && samaShiftNormal) {
@@ -770,7 +811,8 @@ async function processInTransaction(
 
   try {
     shiftPolicy = mapShiftPolicy(shiftRow);
-    tanggalKerja = tentukanTanggalKerja(waktuScan, shiftPolicy);
+    tanggalKerja =
+      session.existingWorkDate ?? tentukanTanggalKerja(waktuScan, shiftPolicy);
   } catch (error) {
     return logKnownRejection(transaction, {
       waktuScan,
@@ -787,16 +829,17 @@ async function processInTransaction(
   }
 
   const idSesi =
-    session.modeTugas === "PENGGANTI"
+    session.existingSessionId ??
+    (session.modeTugas === "PENGGANTI"
       ? `${session.idBackup}-PENGGANTI-${employee.id}`
-      : `NORMAL-${tanggalKerja.replaceAll("-", "")}-${employee.id}-${session.shiftEfektif}`;
+      : `NORMAL-${tanggalKerja.replaceAll("-", "")}-${employee.id}-${session.shiftEfektif}`);
 
   const cooldownSeconds = settingNumber(settings.anti_double_scan_seconds, 60);
   const latestScanResult = await transaction.execute({
     sql: `SELECT timestamp_scan FROM log_scan
           WHERE id_karyawan = ? AND sumber_data = ?
             AND status_proses IN ('Berhasil', 'Perlu Verifikasi')
-          ORDER BY id_log DESC LIMIT 1;`,
+          ORDER BY timestamp_scan DESC, id_log DESC LIMIT 1;`,
     args: [employee.id, sumberData],
   });
   const latestScanTimestamp = latestScanResult.rows[0]?.timestamp_scan;
@@ -831,16 +874,22 @@ async function processInTransaction(
   });
   const attendance = attendanceResult.rows[0] as Row | undefined;
 
-  if (attendance && String(attendance.sumber) === "Koreksi Admin") {
+  if (
+    attendance &&
+    String(attendance.sumber ?? "") === "Koreksi Admin" &&
+    (String(attendance.status_kehadiran ?? "") !== "Hadir" ||
+      (String(attendance.jam_masuk ?? "").trim() !== "" &&
+        String(attendance.jam_pulang ?? "").trim() !== ""))
+  ) {
     return logKnownRejection(transaction, {
       waktuScan,
       tanggalKerja,
       employee,
       sumberData,
       kodeOperator,
-      catatanSistem: "Data absensi sudah dikoreksi admin",
+      catatanSistem: "Absensi sudah lengkap dan dikoreksi admin",
       pesan:
-        "Scan ditolak: Data absensi sudah dikoreksi Admin dan tidak boleh ditimpa scanner.",
+        "Scan ditolak: Absensi hari ini sudah lengkap dan dikoreksi Admin, jadi tidak boleh ditimpa scanner.",
       idReferensi: session.idBackup,
       idSesi,
       shiftEfektif: session.shiftEfektif,
@@ -858,9 +907,19 @@ async function processInTransaction(
     settings.batas_multi_scan_menit ?? settings.BATAS_MULTI_SCAN_MENIT,
     DEFAULT_MULTI_SCAN_MINUTES,
   );
+  const daftarHkScan = parseDaftarHariKhusus(settings[KUNCI_HARI_KHUSUS]);
+  const jamPulangKhusus = cariJamPulangKhususTanggal(
+    tanggalKerja,
+    employee.isSiswa,
+    daftarHkScan,
+  );
+  const shiftPolicyEfektif = terapkanJamPulangKhusus(
+    shiftPolicy,
+    jamPulangKhusus,
+  );
   const keputusan = putuskanScanWaktu({
     waktuScan,
-    shift: shiftPolicy,
+    shift: shiftPolicyEfektif,
     riwayat: scanHistory,
     batasMultiScanMenit: Math.max(0, Math.trunc(multiScanMinutes)),
   });
@@ -1013,26 +1072,33 @@ function isCheckoutWindowExpired(
 ): boolean {
   if (!shiftRow) return true;
   const policy = mapShiftPolicy(shiftRow);
-  if (policy.kind === "flexible") return false;
 
   const parseClock = (clock: string) => {
     const parts = clock.split(":");
     return Number(parts[0] || 0) * 60 + Number(parts[1] || 0);
   };
 
-  const jamMasuk = parseClock(policy.jamMasuk);
-  const jamPulangDasar = parseClock(policy.jamPulang);
-  const jamPulang =
-    jamPulangDasar < jamMasuk ? jamPulangDasar + 1440 : jamPulangDasar;
-  const batasAkhirPulang =
-    jamPulang +
-    policy.batasPulangMenit +
-    (jamPulangDasar < jamMasuk ? policy.bufferShiftMalamMenit : 0);
+  let batasAkhirPulang: number;
+  if (policy.kind === "flexible") {
+    batasAkhirPulang = 1439;
+  } else {
+    const jamMasuk = parseClock(policy.jamMasuk);
+    const jamPulangDasar = parseClock(policy.jamPulang);
+    const jamPulang =
+      jamPulangDasar < jamMasuk ? jamPulangDasar + 1440 : jamPulangDasar;
+    batasAkhirPulang =
+      jamPulang +
+      policy.batasPulangMenit +
+      (jamPulangDasar < jamMasuk ? policy.bufferShiftMalamMenit : 0);
+  }
 
   const scanFormatted = formatTanggalOperasional(waktuScan);
+  const parseYmd = (ymd: string) => {
+    const [y, m, d] = ymd.split("-").map(Number);
+    return Date.UTC(y || 1970, (m || 1) - 1, d || 1);
+  };
   const diffDays = Math.round(
-    (new Date(scanFormatted).getTime() - new Date(sessionDate).getTime()) /
-      86400000,
+    (parseYmd(scanFormatted) - parseYmd(sessionDate)) / 86400000,
   );
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: OPERATIONAL_TIME_ZONE,
@@ -1069,6 +1135,7 @@ async function loadSessionStatus(
 function evaluateShiftWindow(
   waktuScan: Date,
   shiftRow: Row | null,
+  jamPulangKhusus: string | null = null,
 ): {
   cocokMasuk: boolean;
   cocokPulangTanpaMasuk: boolean;
@@ -1082,7 +1149,10 @@ function evaluateShiftWindow(
     };
   }
   try {
-    const policy = mapShiftPolicy(shiftRow);
+    const policy = terapkanJamPulangKhusus(
+      mapShiftPolicy(shiftRow),
+      jamPulangKhusus,
+    );
     const keputusan = putuskanScanWaktu({
       waktuScan,
       shift: policy,
@@ -1187,7 +1257,7 @@ async function getScanHistory(
             AND COALESCE(id_referensi, '') = ?
             AND status_proses IN ('Berhasil', 'Perlu Verifikasi')
             AND jenis_scan IN ('Masuk', 'Pulang')
-          ORDER BY id_log DESC LIMIT 1;`,
+          ORDER BY timestamp_scan DESC, id_log DESC LIMIT 1;`,
     args: [input.tanggalKerja, input.employeeId, input.idReferensi],
   });
 
@@ -1274,10 +1344,14 @@ async function writeAttendance(
     ? await transaction.execute({
         sql: `UPDATE absensi_harian SET
               jam_masuk = ?, status_kehadiran = 'Hadir', status_absen = ?,
-              keterangan = ?, sumber = ?, update_terakhir = ?,
+              keterangan = ?,
+              sumber = CASE WHEN sumber = 'Koreksi Admin' THEN 'Koreksi Admin' ELSE ? END,
+              update_terakhir = ?,
               menit_terlambat = ?, menit_datang_awal = ?, id_shift = ?,
               mode_tugas = ?, id_backup = ?, id_karyawan_asal = ?, tanggal_tugas = ?
-              WHERE id_sesi = ? AND sumber <> 'Koreksi Admin';`,
+              WHERE id_sesi = ?
+                AND (sumber <> 'Koreksi Admin'
+                     OR (status_kehadiran = 'Hadir' AND COALESCE(jam_masuk, '') = ''));`,
         args: [
           timestamp,
           statusAbsen,
@@ -1297,10 +1371,14 @@ async function writeAttendance(
     : await transaction.execute({
         sql: `UPDATE absensi_harian SET
               jam_pulang = ?, status_kehadiran = 'Hadir', status_absen = ?,
-              keterangan = ?, sumber = ?, update_terakhir = ?, jam_kerja = ?,
+              keterangan = ?,
+              sumber = CASE WHEN sumber = 'Koreksi Admin' THEN 'Koreksi Admin' ELSE ? END,
+              update_terakhir = ?, jam_kerja = ?,
               lembur = ?, jam_kerja_kurang = ?, id_shift = ?, mode_tugas = ?,
               id_backup = ?, id_karyawan_asal = ?, tanggal_tugas = ?
-              WHERE id_sesi = ? AND sumber <> 'Koreksi Admin';`,
+              WHERE id_sesi = ?
+                AND (sumber <> 'Koreksi Admin'
+                     OR (status_kehadiran = 'Hadir' AND COALESCE(jam_pulang, '') = ''));`,
         args: [
           timestamp,
           statusAbsen,
@@ -1362,6 +1440,7 @@ async function logKnownRejection(
     id: input.employee.id,
     nama: input.employee.nama,
     divisi: input.employee.divisi,
+    jenisPersonil: input.employee.jenisPersonil,
     catatanSistem: input.catatanSistem,
     keterangan: input.keterangan,
     idSesi: input.idSesi,
@@ -1495,6 +1574,7 @@ function resultFromDecision(
     idKaryawan: employee.id,
     nama: employee.nama,
     divisi: employee.divisi,
+    jenisPersonil: employee.jenisPersonil,
     pesan,
     catatanSistem: keputusan.catatanSistem,
     keterangan: keputusan.keterangan,
@@ -1514,6 +1594,7 @@ function resultDitolak(input: {
   id: string;
   nama: string;
   divisi: string;
+  jenisPersonil?: string;
   catatanSistem?: string;
   keterangan?: string;
   idSesi?: string;
@@ -1527,6 +1608,7 @@ function resultDitolak(input: {
     idKaryawan: input.id,
     nama: input.nama,
     divisi: input.divisi,
+    jenisPersonil: input.jenisPersonil,
     pesan: input.pesan,
     catatanSistem: input.catatanSistem,
     keterangan: input.keterangan,

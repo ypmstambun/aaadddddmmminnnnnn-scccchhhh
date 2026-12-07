@@ -528,15 +528,17 @@ describe("guard dan konsistensi integrasi Web", () => {
     expect(await tableCount("absensi_harian")).toBe(0);
   });
 
-  test("Koreksi Admin tidak ditimpa scanner", async () => {
+  test("Koreksi Admin tidak ditimpa scanner (proteksi per kolom)", async () => {
     const first = await scanAt(jakarta("2026-08-12", "07:00"));
     await client.execute({
       sql: `UPDATE absensi_harian SET sumber = 'Koreksi Admin',
+            jam_pulang = '2026-08-12 15:00:00',
+            status_absen = 'Lengkap',
             keterangan = 'Koreksi manual' WHERE id_sesi = ?;`,
       args: [first.idSesi ?? ""],
     });
 
-    const result = await scanAt(jakarta("2026-08-12", "15:00"));
+    const result = await scanAt(jakarta("2026-08-12", "16:00"));
     const attendance = await client.execute({
       sql: "SELECT * FROM absensi_harian WHERE id_sesi = ?;",
       args: [first.idSesi ?? ""],
@@ -546,9 +548,31 @@ describe("guard dan konsistensi integrasi Web", () => {
     expect(attendance.rows[0]).toMatchObject({
       sumber: "Koreksi Admin",
       keterangan: "Koreksi manual",
-      jam_pulang: "",
+      jam_pulang: "2026-08-12 15:00:00",
     });
     expect(await tableCount("log_scan")).toBe(2);
+  });
+
+  test("Koreksi Admin hanya pada jam masuk masih mengizinkan scan pulang", async () => {
+    const first = await scanAt(jakarta("2026-08-12", "07:00"));
+    await client.execute({
+      sql: `UPDATE absensi_harian SET sumber = 'Koreksi Admin',
+            keterangan = 'Lupa Absen Masuk' WHERE id_sesi = ?;`,
+      args: [first.idSesi ?? ""],
+    });
+
+    const result = await scanAt(jakarta("2026-08-12", "15:00"));
+    const attendance = await client.execute({
+      sql: "SELECT * FROM absensi_harian WHERE id_sesi = ?;",
+      args: [first.idSesi ?? ""],
+    });
+
+    expect(result).toMatchObject({ sukses: true, status: "Berhasil" });
+    expect(attendance.rows[0]).toMatchObject({
+      sumber: "Koreksi Admin",
+      jam_masuk: "2026-08-12 07:00:00",
+      jam_pulang: "2026-08-12 15:00:00",
+    });
   });
 
   test("penugasan backup memakai shift efektif dan ID referensi", async () => {
@@ -985,5 +1009,82 @@ describe("verifikasi wajah 1:1 (cermin scanner.rs)", () => {
       wajah_vonis: "Tidak Diperiksa",
       wajah_skor: null,
     });
+  });
+});
+
+describe("jam pulang khusus hari ujian (attendance-processor)", () => {
+  test("scan masuk 07:00 dan pulang 12:05 (jam pulang khusus 12:00) atau 14:00 -> Pulang Normal tanpa kurang/lembur palsu", async () => {
+    try {
+      await client.execute({
+        sql: `INSERT INTO setting_gex_system (key, value) VALUES ('kalender_hari_khusus', ?)
+              ON CONFLICT(key) DO UPDATE SET value = excluded.value;`,
+        args: [
+          JSON.stringify([
+            {
+              id: "hk_ujian_scan",
+              nama: "PAS Ganjil",
+              tanggal_mulai: "2026-12-01",
+              tanggal_selesai: "2026-12-05",
+              mode_kbm: "ujian",
+              maks_jam_ke: 4,
+              jam_pulang_khusus: "12:00",
+              target_pulang: "semua",
+            },
+          ]),
+        ],
+      });
+
+      const masuk = await processWebAttendanceScan(
+        client,
+        { qrText: `${EMPLOYEE.id}|${EMPLOYEE.token}`, sumberScan: "Scanner" },
+        { waktuScan: "2026-12-01T07:00:00+07:00" },
+      );
+      expect(masuk.sukses).toBe(true);
+
+      const pulangCepat = await processWebAttendanceScan(
+        client,
+        { qrText: `${EMPLOYEE.id}|${EMPLOYEE.token}`, sumberScan: "Scanner" },
+        { waktuScan: "2026-12-01T12:05:00+07:00" },
+      );
+      expect(pulangCepat.sukses).toBe(true);
+
+      const row1 = (
+        await client.execute(
+          `SELECT keterangan, jam_kerja_kurang, lembur FROM absensi_harian WHERE id_karyawan = '${EMPLOYEE.id}' AND tanggal = '2026-12-01' LIMIT 1;`,
+        )
+      ).rows[0];
+      expect(String(row1?.keterangan ?? "")).toBe("Pulang Normal");
+      expect(Number(row1?.jam_kerja_kurang ?? -1)).toBe(0);
+      expect(Number(row1?.lembur ?? -1)).toBe(0);
+
+      // Uji pulang sore (14:00) di hari ujian -> tetap Pulang Normal, tidak ditolak dan tidak jadi lembur palsu
+      await client.batch([
+        "DELETE FROM absensi_harian;",
+        "DELETE FROM log_scan;",
+      ]);
+      await processWebAttendanceScan(
+        client,
+        { qrText: `${EMPLOYEE.id}|${EMPLOYEE.token}`, sumberScan: "Scanner" },
+        { waktuScan: "2026-12-01T07:00:00+07:00" },
+      );
+      const pulangSore = await processWebAttendanceScan(
+        client,
+        { qrText: `${EMPLOYEE.id}|${EMPLOYEE.token}`, sumberScan: "Scanner" },
+        { waktuScan: "2026-12-01T14:00:00+07:00" },
+      );
+      expect(pulangSore.sukses).toBe(true);
+      const row2 = (
+        await client.execute(
+          `SELECT keterangan, jam_kerja_kurang, lembur FROM absensi_harian WHERE id_karyawan = '${EMPLOYEE.id}' AND tanggal = '2026-12-01' LIMIT 1;`,
+        )
+      ).rows[0];
+      expect(String(row2?.keterangan ?? "")).toBe("Pulang Normal");
+      expect(Number(row2?.jam_kerja_kurang ?? -1)).toBe(0);
+      expect(Number(row2?.lembur ?? -1)).toBe(0);
+    } finally {
+      await client.execute(
+        "DELETE FROM setting_gex_system WHERE key = 'kalender_hari_khusus';",
+      );
+    }
   });
 });

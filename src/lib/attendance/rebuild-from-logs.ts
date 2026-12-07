@@ -3,7 +3,34 @@ import {
   aturanShiftDariBaris,
   hitungUlangAbsensiDariJam,
   parseTimeToMinutes,
+  terapkanJamPulangKhusus,
 } from "@/lib/attendance/time-policy";
+import { isTanggalKalenderValid } from "@/lib/validations/cakupan-guru";
+import {
+  cariJamPulangKhususTanggal,
+  KUNCI_HARI_KHUSUS,
+  parseDaftarHariKhusus,
+} from "@/lib/validations/hari-khusus";
+
+function extractCalendarDateFromTimestamp(ts: string): string | null {
+  const trimmed = ts.trim();
+  const sepIdx = trimmed.includes(" ")
+    ? trimmed.indexOf(" ")
+    : trimmed.indexOf("T");
+  if (sepIdx < 10) return null;
+  const datePart = trimmed.slice(0, sepIdx);
+  const rest = trimmed.slice(sepIdx + 1);
+  if (rest.length >= 5 && isTanggalKalenderValid(datePart)) {
+    return datePart;
+  }
+  return null;
+}
+
+const NON_SCANNER_LOG_SOURCES = new Set([
+  "Import Offline",
+  "Import Manual",
+  "Koreksi Admin",
+]);
 
 /** `Client` maupun `Transaction` libSQL. */
 export interface SqlExecutor {
@@ -85,15 +112,22 @@ export async function rebuildAttendanceFromLogs(
   }
 
   const firstLog = async (sql: string) => {
-    const value = (await executor.execute({ sql, args: [idKaryawan, tanggal] }))
-      .rows[0]?.jam_scan;
-    return value === undefined || value === null ? null : String(value);
+    const row = (await executor.execute({ sql, args: [idKaryawan, tanggal] }))
+      .rows[0];
+    if (!row || row.jam_scan === undefined || row.jam_scan === null) {
+      return null;
+    }
+    return {
+      jamScan: String(row.jam_scan),
+      timestampScan: String(row.timestamp_scan ?? ""),
+      sumberData: String(row.sumber_data ?? ""),
+    };
   };
   const inLog = await firstLog(
-    "SELECT jam_scan FROM log_scan WHERE id_karyawan = ? AND tanggal_kerja = ? AND jenis_scan = 'Masuk' AND status_proses <> 'Ditolak' ORDER BY timestamp_scan ASC, jam_scan ASC LIMIT 1;",
+    "SELECT COALESCE(timestamp_scan, '') AS timestamp_scan, jam_scan, COALESCE(sumber_data, '') AS sumber_data FROM log_scan WHERE id_karyawan = ? AND tanggal_kerja = ? AND jenis_scan = 'Masuk' AND status_proses <> 'Ditolak' ORDER BY timestamp_scan ASC, jam_scan ASC LIMIT 1;",
   );
   const outLog = await firstLog(
-    "SELECT jam_scan FROM log_scan WHERE id_karyawan = ? AND tanggal_kerja = ? AND jenis_scan = 'Pulang' AND status_proses <> 'Ditolak' ORDER BY timestamp_scan DESC, jam_scan DESC LIMIT 1;",
+    "SELECT COALESCE(timestamp_scan, '') AS timestamp_scan, jam_scan, COALESCE(sumber_data, '') AS sumber_data FROM log_scan WHERE id_karyawan = ? AND tanggal_kerja = ? AND jenis_scan = 'Pulang' AND status_proses <> 'Ditolak' ORDER BY timestamp_scan DESC, jam_scan DESC LIMIT 1;",
   );
 
   const deleteSession = async (idSesi: string) => {
@@ -126,7 +160,12 @@ export async function rebuildAttendanceFromLogs(
 
   const inVal =
     inLog !== null
-      ? formatDateTime(tanggal, inLog)
+      ? formatDateTime(
+          (!NON_SCANNER_LOG_SOURCES.has(inLog.sumberData)
+            ? extractCalendarDateFromTimestamp(inLog.timestampScan)
+            : null) ?? tanggal,
+          inLog.jamScan,
+        )
       : keeps("Masuk")
         ? String(session.jam_masuk ?? "")
         : "";
@@ -140,23 +179,33 @@ export async function rebuildAttendanceFromLogs(
 
   let outVal = "";
   if (outLog !== null) {
-    const shiftStart = parseTimeToMinutes(String(shiftRow?.jam_masuk ?? ""));
-    const shiftEnd = parseTimeToMinutes(String(shiftRow?.jam_pulang ?? ""));
-    const inMinute = parseTimeToMinutes(inVal);
-    const outMinute = parseTimeToMinutes(outLog);
-    const overnightShift =
-      shiftStart !== null && shiftEnd !== null && shiftEnd < shiftStart;
-    const crossesMidnight =
-      inMinute !== null && outMinute !== null && outMinute < inMinute;
-    let outDate = tanggal;
-    if (overnightShift || crossesMidnight) {
-      const next = await executor.execute({
-        sql: "SELECT date(?, '+1 day') AS tanggal;",
-        args: [tanggal],
-      });
-      outDate = String(next.rows[0]?.tanggal ?? tanggal);
+    const explicitDate = !NON_SCANNER_LOG_SOURCES.has(outLog.sumberData)
+      ? extractCalendarDateFromTimestamp(outLog.timestampScan)
+      : null;
+    let outDate = explicitDate ?? tanggal;
+    if (explicitDate === null) {
+      const shiftStart = parseTimeToMinutes(String(shiftRow?.jam_masuk ?? ""));
+      const shiftEnd = parseTimeToMinutes(String(shiftRow?.jam_pulang ?? ""));
+      const inMinute = parseTimeToMinutes(inVal);
+      const outMinute = parseTimeToMinutes(outLog.jamScan);
+      const overnightShift =
+        shiftStart !== null && shiftEnd !== null && shiftEnd < shiftStart;
+      const crossesMidnight =
+        inMinute !== null && outMinute !== null
+          ? outMinute < inMinute
+          : overnightShift &&
+            shiftStart !== null &&
+            outMinute !== null &&
+            outMinute < shiftStart;
+      if (crossesMidnight) {
+        const next = await executor.execute({
+          sql: "SELECT date(?, '+1 day') AS tanggal;",
+          args: [tanggal],
+        });
+        outDate = String(next.rows[0]?.tanggal ?? tanggal);
+      }
     }
-    outVal = formatDateTime(outDate, outLog);
+    outVal = formatDateTime(outDate, outLog.jamScan);
   } else if (keeps("Pulang")) {
     outVal = String(session.jam_pulang ?? "");
   }
@@ -173,10 +222,39 @@ export async function rebuildAttendanceFromLogs(
     duration = outMin - inMin;
     if (duration < 0) duration += 1440;
   }
+  const hkRes = await executor.execute({
+    sql: "SELECT value FROM setting_gex_system WHERE key = ? LIMIT 1;",
+    args: [KUNCI_HARI_KHUSUS],
+  });
+  const daftarHk = parseDaftarHariKhusus(
+    hkRes.rows[0]?.value === null || hkRes.rows[0]?.value === undefined
+      ? null
+      : String(hkRes.rows[0].value),
+  );
+  const siswaRes = await executor.execute({
+    sql: `SELECT EXISTS(
+            SELECT 1 FROM master_data m
+            WHERE m.id_unik = ?
+              AND (
+                LOWER(TRIM(COALESCE(m.jenis_personil, ''))) = 'siswa'
+                OR EXISTS (SELECT 1 FROM siswa_data s WHERE s.id_siswa = m.id_unik)
+              )
+          ) AS is_siswa;`,
+    args: [idKaryawan],
+  });
+  const adalahSiswa = Number(siswaRes.rows[0]?.is_siswa ?? 0) === 1;
+  const jamPulangKhusus = cariJamPulangKhususTanggal(
+    tanggal,
+    adalahSiswa,
+    daftarHk,
+  );
   const hasil = hitungUlangAbsensiDariJam({
     masukMenit: inMin,
     durasiMenit: duration,
-    shift: aturanShiftDariBaris(shiftRow),
+    shift: terapkanJamPulangKhusus(
+      aturanShiftDariBaris(shiftRow),
+      jamPulangKhusus,
+    ),
   });
   // Log Pulang yang dihapus tidak mengubah kapan karyawannya masuk, jadi
   // terlambat/datang awal yang sudah tercatat dipertahankan.

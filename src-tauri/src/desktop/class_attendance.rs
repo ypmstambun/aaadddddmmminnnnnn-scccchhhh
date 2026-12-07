@@ -561,6 +561,7 @@ pub fn get_jp_settings(state: &DesktopState, id_unit: Option<&str>) -> Result<Va
         "durasiMenit": jp_duration_for_unit(durasi_unit.as_deref(), durasi_sekolah.as_deref()),
         "batasStruktural": MAX_JAM_KE,
         "khususUnit": max_unit.is_some() || durasi_unit.is_some(),
+        "kunciJadwalAktif": super::hari_khusus::baca_kbm_kunci_jadwal(&conn),
     }))
 }
 
@@ -849,7 +850,7 @@ pub fn list_class_attendance_sessions(
     let tanggal = optional_text(params, "tanggal");
     let start_date = optional_text(params, "start_date");
     let end_date = optional_text(params, "end_date");
-    let limit = integer(params, "limit", 100);
+    let limit = integer(params, "limit", 100).clamp(1, 500);
 
     let sql = r#"
         SELECT
@@ -1031,12 +1032,11 @@ pub fn get_class_attendance_detail(
             ah.jam_masuk,
             ah.status_kehadiran AS gate_status
         FROM siswa_data s
-        JOIN master_data md ON md.id_unik = s.id_siswa
         LEFT JOIN presensi_mapel_detail d
             ON d.id_presensi_mapel = ?1 AND d.id_siswa = s.id_siswa
         LEFT JOIN {gate} ah
             ON ah.id_karyawan = s.id_siswa AND ah.tanggal = ?2
-        WHERE s.id_rombel = ?3 AND s.status = 'Aktif'
+        WHERE s.id_rombel = ?3 AND LOWER(TRIM(COALESCE(s.status, 'Aktif'))) = 'aktif'
         ORDER BY s.nama_lengkap ASC;
     "#,
         gate = GATE_SUMMARY_SUBQUERY
@@ -1094,10 +1094,9 @@ pub fn get_roster_for_attendance(
             ah.jam_masuk,
             ah.status_kehadiran AS gate_status
         FROM siswa_data s
-        JOIN master_data md ON md.id_unik = s.id_siswa
         LEFT JOIN {gate} ah
             ON ah.id_karyawan = s.id_siswa AND ah.tanggal = ?1
-        WHERE s.id_rombel = ?2 AND s.status = 'Aktif'
+        WHERE s.id_rombel = ?2 AND LOWER(TRIM(COALESCE(s.status, 'Aktif'))) = 'aktif'
         ORDER BY s.nama_lengkap ASC;
     "#,
         gate = GATE_SUMMARY_SUBQUERY
@@ -1179,6 +1178,11 @@ pub const PESAN_TANGGAL_MASA_DEPAN: &str = "Presensi tidak bisa dicatat untuk ta
 pub const PESAN_TANGGAL_TERLALU_LAMA: &str = "Presensi lebih dari 7 hari lalu hanya bisa dicatat pemegang izin untuk semua guru.";
 pub const PESAN_TANGGAL_JURNAL_MASA_DEPAN: &str = "Jurnal mengajar tidak bisa diisi untuk tanggal sesi yang belum tiba.";
 pub const PESAN_TANGGAL_JURNAL_TERLALU_LAMA: &str = "Jurnal mengajar untuk sesi lebih dari 7 hari lalu hanya bisa diisi pemegang izin untuk semua guru.";
+pub const PESAN_HAPUS_PRESENSI_MASA_DEPAN: &str = "Presensi tidak bisa dihapus untuk tanggal yang belum tiba.";
+pub const PESAN_HAPUS_PRESENSI_TERLALU_LAMA: &str = "Presensi lebih dari 7 hari lalu hanya bisa dihapus pemegang izin untuk semua guru.";
+pub const PESAN_HAPUS_JURNAL_MASA_DEPAN: &str = "Jurnal mengajar tidak bisa dihapus untuk sesi tanggal yang belum tiba.";
+pub const PESAN_HAPUS_JURNAL_TERLALU_LAMA: &str = "Jurnal mengajar untuk sesi lebih dari 7 hari lalu hanya bisa dihapus pemegang izin untuk semua guru.";
+pub const PESAN_TANGGAL_TIDAK_VALID: &str = "Format tanggal harus YYYY-MM-DD yang valid.";
 
 /// Tanpa izin semua guru, tanggal presensi tidak boleh di masa depan dan tidak
 /// lebih lama dari 7 hari (T-36): sesi fiktif tanggal lampau tetap memberi
@@ -1189,10 +1193,13 @@ pub fn tanggal_presensi_ditolak(
     hari_ini: &str,
     batas_awal: &str,
 ) -> Option<&'static str> {
+    let tanggal = tanggal.trim();
+    if !super::time_policy::is_calendar_date(tanggal) {
+        return Some(PESAN_TANGGAL_TIDAK_VALID);
+    }
     if semua_guru {
         return None;
     }
-    let tanggal = tanggal.trim();
     if tanggal > hari_ini {
         return Some(PESAN_TANGGAL_MASA_DEPAN);
     }
@@ -1210,15 +1217,62 @@ pub fn tanggal_jurnal_ditolak(
     hari_ini: &str,
     batas_awal: &str,
 ) -> Option<&'static str> {
+    let tanggal = tanggal.trim();
+    if !super::time_policy::is_calendar_date(tanggal) {
+        return Some(PESAN_TANGGAL_TIDAK_VALID);
+    }
     if semua_guru {
         return None;
     }
-    let tanggal = tanggal.trim();
     if tanggal > hari_ini {
         return Some(PESAN_TANGGAL_JURNAL_MASA_DEPAN);
     }
     if tanggal < batas_awal {
         return Some(PESAN_TANGGAL_JURNAL_TERLALU_LAMA);
+    }
+    None
+}
+
+pub fn tanggal_hapus_presensi_ditolak(
+    tanggal: &str,
+    semua_guru: bool,
+    hari_ini: &str,
+    batas_awal: &str,
+) -> Option<&'static str> {
+    if semua_guru {
+        return None;
+    }
+    let tanggal = tanggal.trim();
+    if !super::time_policy::is_calendar_date(tanggal) {
+        return Some(PESAN_TANGGAL_TIDAK_VALID);
+    }
+    if tanggal > hari_ini {
+        return Some(PESAN_HAPUS_PRESENSI_MASA_DEPAN);
+    }
+    if tanggal < batas_awal {
+        return Some(PESAN_HAPUS_PRESENSI_TERLALU_LAMA);
+    }
+    None
+}
+
+pub fn tanggal_hapus_jurnal_ditolak(
+    tanggal: &str,
+    semua_guru: bool,
+    hari_ini: &str,
+    batas_awal: &str,
+) -> Option<&'static str> {
+    if semua_guru {
+        return None;
+    }
+    let tanggal = tanggal.trim();
+    if !super::time_policy::is_calendar_date(tanggal) {
+        return Some(PESAN_TANGGAL_TIDAK_VALID);
+    }
+    if tanggal > hari_ini {
+        return Some(PESAN_HAPUS_JURNAL_MASA_DEPAN);
+    }
+    if tanggal < batas_awal {
+        return Some(PESAN_HAPUS_JURNAL_TERLALU_LAMA);
     }
     None
 }
@@ -1276,14 +1330,11 @@ pub fn periksa_tanggal_presensi(
 ) -> Result<(), CommandError> {
     let semua = operator.is_superadmin
         || operator.permissions.iter().any(|p| p == IZIN_PRESENSI_SEMUA_GURU);
-    if semua {
-        return Ok(());
-    }
     let (hari_ini, batas_awal): (String, String) = storage::database(&state.data_dir)?
         .query_row(BATAS_TANGGAL_PRESENSI_SQL, [], |row| Ok((row.get(0)?, row.get(1)?)))
         .map_err(|_| CommandError::internal())?;
     let tanggal = draft.get("tanggal").and_then(Value::as_str).unwrap_or("");
-    match tanggal_presensi_ditolak(tanggal, false, &hari_ini, &batas_awal) {
+    match tanggal_presensi_ditolak(tanggal, semua, &hari_ini, &batas_awal) {
         Some(pesan) => Err(CommandError::new("VALIDATION_ERROR", pesan)),
         None => Ok(()),
     }
@@ -1377,15 +1428,15 @@ pub fn periksa_hapus_presensi(
         ));
     }
     let conn = storage::database(&state.data_dir)?;
-    let lama: Option<String> = conn
+    let lama: Option<(String, String)> = conn
         .query_row(
-            "SELECT id_guru FROM presensi_mapel WHERE id_presensi_mapel = ?1 LIMIT 1;",
+            "SELECT id_guru, tanggal FROM presensi_mapel WHERE id_presensi_mapel = ?1 LIMIT 1;",
             params![id_presensi_mapel.trim()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(|_| CommandError::internal())?;
-    let Some(id_guru_lama) = lama else {
+    let Some((id_guru_lama, tanggal_lama)) = lama else {
         return Ok(());
     };
     if let Some(pesan) = pemilik_sesi_ditolak(
@@ -1396,16 +1447,181 @@ pub fn periksa_hapus_presensi(
     ) {
         return Err(CommandError::new("DESKTOP_ACCESS_DENIED", pesan));
     }
+    let (hari_ini, batas_awal): (String, String) = conn
+        .query_row(BATAS_TANGGAL_PRESENSI_SQL, [], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|_| CommandError::internal())?;
+    if let Some(pesan) = tanggal_hapus_presensi_ditolak(&tanggal_lama, false, &hari_ini, &batas_awal)
+    {
+        return Err(CommandError::new("VALIDATION_ERROR", pesan));
+    }
     Ok(())
 }
 
 // ── 4. Simpan Sesi Presensi & Detail Roster (Atomic Transaksi + Outbox) ──────
 
-pub fn save_class_attendance(state: &DesktopState, draft: &Value) -> Result<Value, CommandError> {
+/// Ambil daftar `jam_ke` dari `jadwal_mengajar` aktif maupun penugasan pengganti
+/// (`hr_jp_penanganan`) yang sah untuk guru pada `(ta, guru, rombel, mapel, hari, tanggal)`.
+/// Teksnya harfiah sama dengan `JADWAL_GURU_SESI_SQL` di `validations/class-attendance.ts`.
+pub const JADWAL_GURU_SESI_SQL: &str = "SELECT jd.jam_ke AS jam_ke FROM jadwal_mengajar jd WHERE COALESCE(jd.is_aktif, 1) = 1 AND jd.id_tahun_ajaran = ?1 AND jd.id_guru = ?2 AND jd.id_rombel = ?3 AND jd.id_mapel = ?4 AND jd.hari = ?5 UNION ALL SELECT CASE WHEN h.jam_ke IS NULL OR TRIM(h.jam_ke) = '' THEN '*' ELSE TRIM(h.jam_ke) END AS jam_ke FROM hr_jp_penanganan h JOIN hr_pengajuan p ON p.id_pengajuan = h.id_pengajuan WHERE h.tanggal = ?6 AND h.tanggal BETWEEN p.tanggal_mulai AND p.tanggal_selesai AND h.id_guru_pengganti = ?2 AND h.id_guru_pengganti <> p.id_karyawan AND h.status IN ('Diganti', 'Digabung') AND COALESCE(h.id_rombel, ?3) = ?3 AND COALESCE(h.id_mapel, ?4) = ?4 AND NOT EXISTS (SELECT 1 FROM hr_pengajuan_keputusan b WHERE b.id_pengajuan = p.id_pengajuan AND b.jenis = 'Batal') AND COALESCE((SELECT k.jenis FROM hr_pengajuan_keputusan k WHERE k.id_pengajuan = p.id_pengajuan AND k.sidik = p.sidik AND k.jenis IN ('Setujui', 'Tolak', 'Setujui Urgent') ORDER BY k.diterima_cloud IS NULL, k.diterima_cloud, k.waktu_perangkat, k.id_keputusan LIMIT 1), '') <> 'Tolak';";
+
+pub struct SesiGuruTersimpan {
+    pub id_tahun_ajaran: String,
+    pub id_rombel: String,
+    pub id_mapel: String,
+    pub jam_ke: String,
+    pub nama_rombel: Option<String>,
+    pub nama_mapel: Option<String>,
+}
+
+/// Cegah guru mencatat dua sesi di jam beririsan pada tanggal yang sama kecuali
+/// keduanya kelas gabungan sah (tahun ajaran, mapel, jam persis sama, rombel beda).
+/// Cerminan `cekBentrokJamGuru` di `validations/class-attendance.ts`.
+pub fn cek_bentrok_jam_guru(
+    id_tahun_ajaran: &str,
+    id_rombel: &str,
+    id_mapel: &str,
+    jam_ke: &str,
+    tersimpan: &[SesiGuruTersimpan],
+) -> Option<String> {
+    let Ok(jam_calon) = normalize_jam_ke(jam_ke) else {
+        return None;
+    };
+    for baris in tersimpan {
+        if !jam_ke_overlaps(&jam_calon, &baris.jam_ke) {
+            continue;
+        }
+        let jam_baris = normalize_jam_ke(&baris.jam_ke).ok();
+        let gabungan_sah = baris.id_tahun_ajaran == id_tahun_ajaran
+            && baris.id_mapel == id_mapel
+            && jam_baris.as_deref() == Some(jam_calon.as_str())
+            && baris.id_rombel != id_rombel;
+        if gabungan_sah {
+            continue;
+        }
+        let label_mapel = baris
+            .nama_mapel
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(" ({s})"))
+            .unwrap_or_default();
+        let label_rombel = baris
+            .nama_rombel
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(" di {s}"))
+            .unwrap_or_default();
+        return Some(format!(
+            "Guru sudah memiliki sesi pada jam ke-{}{label_mapel}{label_rombel}.",
+            baris.jam_ke
+        ));
+    }
+    None
+}
+
+/// Pastikan setiap jam integer dalam rentang `jam_input` tercakup oleh `daftar_jam_jadwal`.
+/// Cerminan `jamTercakupJadwal` di `validations/class-attendance.ts`.
+pub fn jam_tercakup_jadwal(jam_input: &str, daftar_jam_jadwal: &[String]) -> bool {
+    let Some((awal, akhir)) = jam_ke_range(jam_input) else {
+        return false;
+    };
+    if daftar_jam_jadwal.iter().any(|j| j.trim() == "*") {
+        return true;
+    }
+    let rentang: Vec<(u32, u32)> = daftar_jam_jadwal
+        .iter()
+        .filter_map(|j| jam_ke_range(j))
+        .collect();
+    if rentang.is_empty() {
+        return false;
+    }
+    (awal..=akhir).all(|jam| rentang.iter().any(|&(a, b)| a <= jam && jam <= b))
+}
+
+fn hari_dari_tanggal(tanggal: &str) -> Option<i64> {
+    if !super::time_policy::is_calendar_date(tanggal) {
+        return None;
+    }
+    let days = super::time_policy::days_between("1970-01-01", tanggal).ok()?;
+    Some((days + 3).rem_euclid(7) + 1)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn periksa_jadwal_dan_mode_ujian(
+    tx: &rusqlite::Transaction<'_>,
+    semua_guru: bool,
+    id_tahun_ajaran: &str,
+    id_rombel: &str,
+    id_mapel: &str,
+    id_guru: &str,
+    tanggal: &str,
+    jam_ke: &str,
+) -> Result<(), CommandError> {
+    if semua_guru {
+        return Ok(());
+    }
+    let daftar_hk = super::hari_khusus::baca_daftar_hari_khusus(tx);
+    let tanpa_kbm_lama = super::hari_khusus::baca_tanpa_kbm_lama(tx);
+    let mode_ujian =
+        super::hari_khusus::cari_mode_ujian_tanggal(tanggal, &daftar_hk, &tanpa_kbm_lama);
+
+    if mode_ujian.aktif {
+        if let Some(maks) = mode_ujian.maks_jam_ke {
+            if let Some((_, akhir)) = jam_ke_range(jam_ke) {
+                if i64::from(akhir) > maks {
+                    let nama_ujian = mode_ujian.nama.as_deref().unwrap_or("Ujian");
+                    return Err(CommandError::new(
+                        "VALIDATION_ERROR",
+                        format!(
+                            "Pada masa {nama_ujian}, presensi dibatasi maksimal sampai jam ke-{maks} (jam ke-{akhir} ditolak)."
+                        ),
+                    ));
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    if !super::hari_khusus::baca_kbm_kunci_jadwal(tx) {
+        return Ok(());
+    }
+
+    let Some(hari) = hari_dari_tanggal(tanggal) else {
+        return Err(CommandError::new(
+            "VALIDATION_ERROR",
+            "Format tanggal presensi tidak valid.",
+        ));
+    };
+
+    let mut stmt = tx
+        .prepare(JADWAL_GURU_SESI_SQL)
+        .map_err(|_| CommandError::internal())?;
+    let daftar_jam: Vec<String> = stmt
+        .query_map(
+            params![id_tahun_ajaran, id_guru, id_rombel, id_mapel, hari, tanggal],
+            |row| row.get(0),
+        )
+        .map_err(|_| CommandError::internal())?
+        .filter_map(Result::ok)
+        .collect();
+
+    if !jam_tercakup_jadwal(jam_ke, &daftar_jam) {
+        return Err(CommandError::new(
+            "DESKTOP_ACCESS_DENIED",
+            "Presensi KBM dikunci ke jadwal mengajar: rombel, mapel, atau jam pelajaran ini tidak sesuai jadwal Anda hari ini.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn save_class_attendance(
+    state: &DesktopState,
+    draft: &Value,
+    semua_guru: bool,
+) -> Result<Value, CommandError> {
     let client_id = sync::ensure_client_id(state)?;
     let mut conn = storage::database(&state.data_dir)?;
     let tx = conn.transaction().map_err(|_| CommandError::internal())?;
-    let id_presensi = simpan_presensi_tx(&tx, &client_id, draft)?;
+    let id_presensi = simpan_presensi_tx(&tx, &client_id, draft, semua_guru)?;
     tx.commit().map_err(|_| CommandError::internal())?;
 
     Ok(json!({
@@ -1472,6 +1688,7 @@ pub fn periksa_presensi_gabungan(drafts: &[Value]) -> Option<String> {
 pub fn save_class_attendance_gabungan(
     state: &DesktopState,
     drafts: &[Value],
+    semua_guru: bool,
 ) -> Result<Value, CommandError> {
     if let Some(pesan) = periksa_presensi_gabungan(drafts) {
         return Err(CommandError::new("VALIDATION_ERROR", pesan));
@@ -1481,7 +1698,7 @@ pub fn save_class_attendance_gabungan(
     let tx = conn.transaction().map_err(|_| CommandError::internal())?;
     let mut ids = Vec::with_capacity(drafts.len());
     for draft in drafts {
-        let id = simpan_presensi_tx(&tx, &client_id, draft).map_err(|galat| {
+        let id = simpan_presensi_tx(&tx, &client_id, draft, semua_guru).map_err(|galat| {
             let id_rombel = text(draft, "id_rombel");
             let nama = tx
                 .query_row(
@@ -1511,6 +1728,7 @@ fn simpan_presensi_tx(
     tx: &rusqlite::Transaction<'_>,
     client_id: &str,
     draft: &Value,
+    semua_guru: bool,
 ) -> Result<String, CommandError> {
     let now = sqlite_now(tx);
     let is_new = text(draft, "id_presensi_mapel").is_empty();
@@ -1539,6 +1757,13 @@ fn simpan_presensi_tx(
         return Err(CommandError::new(
             "VALIDATION_ERROR",
             "Tahun ajaran, rombel, mata pelajaran, guru, tanggal, dan jam ke wajib diisi.",
+        ));
+    }
+
+    if !super::time_policy::is_calendar_date(tanggal) {
+        return Err(CommandError::new(
+            "VALIDATION_ERROR",
+            PESAN_TANGGAL_TIDAK_VALID,
         ));
     }
 
@@ -1584,6 +1809,50 @@ fn simpan_presensi_tx(
         ));
     }
 
+    // Cegah guru mencatat 2 sesi beririsan pada tanggal sama (kecuali kelas gabungan sah).
+    {
+        let mut stmt = tx
+            .prepare(
+                "SELECT pm.id_tahun_ajaran, pm.id_rombel, pm.id_mapel, pm.jam_ke, r.nama_rombel, mp.nama_mapel
+                 FROM presensi_mapel pm
+                 LEFT JOIN akademik_rombel r ON r.id_rombel = pm.id_rombel
+                 LEFT JOIN akademik_mapel mp ON mp.id_mapel = pm.id_mapel
+                 WHERE pm.id_guru = ?1 AND pm.tanggal = ?2 AND pm.id_presensi_mapel <> ?3;",
+            )
+            .map_err(|_| CommandError::internal())?;
+        let tersimpan: Vec<SesiGuruTersimpan> = stmt
+            .query_map(params![id_guru, tanggal, &id_presensi], |row| {
+                Ok(SesiGuruTersimpan {
+                    id_tahun_ajaran: row.get(0)?,
+                    id_rombel: row.get(1)?,
+                    id_mapel: row.get(2)?,
+                    jam_ke: row.get(3)?,
+                    nama_rombel: row.get(4)?,
+                    nama_mapel: row.get(5)?,
+                })
+            })
+            .map_err(|_| CommandError::internal())?
+            .filter_map(Result::ok)
+            .collect();
+        if let Some(pesan) =
+            cek_bentrok_jam_guru(id_tahun_ajaran, id_rombel, id_mapel, jam_ke, &tersimpan)
+        {
+            return Err(CommandError::new("CONFLICT", pesan));
+        }
+    }
+
+    // Periksa kunci jadwal reguler vs mode ujian + batas maks_jam_ke.
+    periksa_jadwal_dan_mode_ujian(
+        tx,
+        semua_guru,
+        id_tahun_ajaran,
+        id_rombel,
+        id_mapel,
+        id_guru,
+        tanggal,
+        jam_ke,
+    )?;
+
     let items = draft
         .get("items")
         .and_then(Value::as_array)
@@ -1596,7 +1865,21 @@ fn simpan_presensi_tx(
     let mut total_alfa: i64 = 0;
     let mut total_dispensasi: i64 = 0;
 
+    let mut seen_students = std::collections::HashSet::with_capacity(items.len());
     for item in &items {
+        let id_siswa = text(item, "id_siswa");
+        if id_siswa.is_empty() {
+            return Err(CommandError::new(
+                "VALIDATION_ERROR",
+                "Setiap baris detail presensi wajib memiliki ID siswa.",
+            ));
+        }
+        if !seen_students.insert(id_siswa.to_owned()) {
+            return Err(CommandError::new(
+                "VALIDATION_ERROR",
+                format!("Duplikat siswa '{id_siswa}' dalam satu sesi presensi tidak diizinkan."),
+            ));
+        }
         match class_status(text(item, "status"))? {
             "Izin" => total_izin += 1,
             "Sakit" => total_sakit += 1,
@@ -1950,11 +2233,18 @@ pub fn delete_class_attendance(
     )
     .map_err(|_| CommandError::internal())?;
 
-    tx.execute(
-        "DELETE FROM presensi_mapel WHERE id_presensi_mapel = ?1;",
-        params![id_presensi_mapel],
-    )
-    .map_err(|_| CommandError::internal())?;
+    let deleted = tx
+        .execute(
+            "DELETE FROM presensi_mapel WHERE id_presensi_mapel = ?1;",
+            params![id_presensi_mapel],
+        )
+        .map_err(|_| CommandError::internal())?;
+    if deleted == 0 {
+        return Err(CommandError::new(
+            "NOT_FOUND",
+            "Sesi presensi pelajaran tidak ditemukan.",
+        ));
+    }
 
     let client_id = sync::ensure_client_id(state)?;
     let payload = json!({
@@ -3153,5 +3443,65 @@ mod tests_cakupan_guru_t62 {
         // Hapus sesi sendiri & hapus oleh pemegang manage_all: boleh.
         assert!(periksa_hapus_presensi(&state, "sesi_g1_baru", &guru_1).is_ok());
         assert!(periksa_hapus_presensi(&state, "sesi_g2_baru", &wakasek).is_ok());
+    }
+
+    #[test]
+    fn anti_bentrok_jam_guru_dan_kunci_jadwal_ujian() {
+        use super::{
+            cek_bentrok_jam_guru, hari_dari_tanggal, jam_tercakup_jadwal, SesiGuruTersimpan,
+        };
+        let tersimpan = vec![SesiGuruTersimpan {
+            id_tahun_ajaran: "ta1".into(),
+            id_rombel: "r1".into(),
+            id_mapel: "m1".into(),
+            jam_ke: "1-2".into(),
+            nama_rombel: Some("X-A".into()),
+            nama_mapel: Some("Matematika".into()),
+        }];
+        assert!(cek_bentrok_jam_guru("ta1", "r2", "m2", "1-2", &tersimpan).is_some());
+        assert!(cek_bentrok_jam_guru("ta1", "r2", "m1", "2-3", &tersimpan).is_some());
+        assert!(cek_bentrok_jam_guru("ta1", "r2", "m1", "1 - 2", &tersimpan).is_none());
+
+        assert!(jam_tercakup_jadwal("1-4", &["1-2".into(), "3-4".into()]));
+        assert!(!jam_tercakup_jadwal("1-5", &["1-2".into(), "3-4".into()]));
+        assert!(jam_tercakup_jadwal("2-3", &["*".into()]));
+        assert_eq!(hari_dari_tanggal("2026-12-07"), Some(1));
+    }
+
+    #[test]
+    fn roster_dan_detail_sesi_tetap_memuat_siswa_aktif_tanpa_master_data() {
+        use super::{get_class_attendance_detail, get_roster_for_attendance};
+        let (_dir, state) = state_uji();
+        let conn = storage::database(&state.data_dir).expect("db");
+        conn.execute_batch(
+            "INSERT INTO akademik_rombel (id_rombel, id_tahun_ajaran, tingkat, nama_rombel)
+               VALUES ('r-yatim', 'ta1', 10, 'X Yatim');
+             INSERT INTO siswa_data (id_siswa, nis, nama_lengkap, jenis_kelamin, id_rombel, angkatan, status, created_at, updated_at)
+               VALUES
+                 ('s-yatim-1', '224478', 'Budi Tanpa Master', 'L', 'r-yatim', 2026, 'Aktif', '2026-12-07', '2026-12-07'),
+                 ('s-yatim-2', '224479', 'Ani Kedua Aktif', 'P', 'r-yatim', 2026, 'Aktif', '2026-12-07', '2026-12-07'),
+                 ('s-lulus', '224480', 'Cici Lulus', 'P', 'r-yatim', 2026, 'Lulus', '2026-12-07', '2026-12-07');
+             INSERT INTO presensi_mapel (id_presensi_mapel, id_tahun_ajaran, id_rombel, id_mapel, id_guru, tanggal, jam_ke, created_at, updated_at)
+               VALUES ('sesi_yatim', 'ta1', 'r-yatim', 'm1', 'G1', '2026-12-07', '1', '2026-12-07', '2026-12-07');",
+        )
+        .expect("seed yatim");
+
+        let roster = get_roster_for_attendance(&state, "r-yatim", "2026-12-07").expect("roster");
+        let roster_ids: Vec<&str> = roster
+            .as_array()
+            .expect("array")
+            .iter()
+            .filter_map(|r| r["id_siswa"].as_str())
+            .collect();
+        assert_eq!(roster_ids, vec!["s-yatim-2", "s-yatim-1"]);
+
+        let detail = get_class_attendance_detail(&state, "sesi_yatim").expect("detail");
+        let detail_ids: Vec<&str> = detail["details"]
+            .as_array()
+            .expect("array")
+            .iter()
+            .filter_map(|r| r["id_siswa"].as_str())
+            .collect();
+        assert_eq!(detail_ids, vec!["s-yatim-2", "s-yatim-1"]);
     }
 }

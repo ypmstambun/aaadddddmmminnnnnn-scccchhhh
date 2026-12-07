@@ -51,13 +51,6 @@ import {
 import { simpanFotoPersonilBaru } from "@/lib/gateways/personnel-photo";
 import { getDaftarShift } from "@/lib/gateways/shift";
 import {
-  getDaftarSiswa,
-  hapusSiswa,
-  type SiswaInput,
-  simpanSiswa,
-} from "@/lib/gateways/student";
-import { subscribeSyncCompleted, syncNow } from "@/lib/gateways/sync-status";
-import {
   bulkIssueSiswaPasswords,
   getSiswaCredentialStatus,
   getSiswaCredentialsForPrinting,
@@ -65,6 +58,13 @@ import {
   type SiswaCredentialStatus,
   type SiswaSlipCredential,
 } from "@/lib/gateways/siswa-credential";
+import {
+  getDaftarSiswa,
+  hapusSiswa,
+  type SiswaInput,
+  simpanSiswa,
+} from "@/lib/gateways/student";
+import { subscribeSyncCompleted, syncNow } from "@/lib/gateways/sync-status";
 import {
   bulkIssueWaliPasswords,
   getWaliCredentialStatus,
@@ -496,14 +496,32 @@ export default function SiswaPage() {
   };
 
   const handleShowQr = async (item: Record<string, unknown>) => {
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
     // Isi QR dibangun helper kanonik yang sama dengan kartu karyawan dan
     // Mobile — jangan menyusunnya sendiri. Ia mengembalikan "" ketika token
     // belum ada, sehingga `createQrPng` melempar pesan jelas alih-alih
     // menghasilkan QR berisi id telanjang yang PASTI ditolak scanner (formatnya
     // wajib `id|token`).
-    const payload = employeeQrPayload({ ...item, id_unik: item.id_siswa });
-
     try {
+      let payload = employeeQrPayload({ ...item, id_unik: item.id_siswa });
+      if (!payload) {
+        if (!canManage) {
+          throw new Error(
+            "Barcode QR peserta didik belum diterbitkan. Minta admin menyimpan ulang data peserta didik atau menjalankan Generate QR Token Massal.",
+          );
+        }
+        const hasil = await simpanSiswa({
+          ...draftSiswaDariBaris(item),
+          is_edit: true,
+        });
+        payload = employeeQrPayload({
+          id_unik: item.id_siswa,
+          token_absensi: hasil.token_absensi,
+          qr_code: hasil.qr_code,
+        });
+        void loadData();
+      }
       const png = await createQrPng(payload, 400);
       setQrModalData({
         id_siswa: String(item.id_siswa || ""),
@@ -515,11 +533,16 @@ export default function SiswaPage() {
           : String(item.nama_rombel || "-"),
         qrPng: png,
       });
-    } catch {
+    } catch (err) {
       setFeedback({
         tone: "error",
-        message: "Gagal membuat barcode QR absensi peserta didik.",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Gagal membuat barcode QR absensi peserta didik.",
       });
+    } finally {
+      isSubmittingRef.current = false;
     }
   };
 
@@ -818,16 +841,22 @@ export default function SiswaPage() {
   };
 
   const handleOpenBulkSlips = async (tab: "wali" | "siswa" = "wali") => {
+    const ids = filteredStudents.map((s) => String(s.id_siswa));
+    if (ids.length === 0) {
+      setFeedback({
+        tone: "error",
+        message: "Tidak ada peserta didik pada filter saat ini.",
+      });
+      return;
+    }
     setBulkSlipTab(tab);
     setShowBulkSlipModal(true);
     setBulkSlipLoading(true);
     setBulkSiswaLoading(true);
     try {
-      const ids = filteredStudents.map((s) => String(s.id_siswa));
-      const idArg = ids.length > 0 ? ids : undefined;
       const [slips, siswaSlips] = await Promise.all([
-        getWaliCredentialsForPrinting(idArg),
-        getSiswaCredentialsForPrinting(idArg).catch(() => []),
+        getWaliCredentialsForPrinting(ids),
+        getSiswaCredentialsForPrinting(ids).catch(() => []),
       ]);
       setBulkSlips(slips);
       setBulkSiswaSlips(siswaSlips);
@@ -868,10 +897,14 @@ export default function SiswaPage() {
 
     try {
       const ids = filteredStudents.map((s) => String(s.id_siswa));
-      const res = await bulkIssueSiswaPasswords(
-        ids.length > 0 ? ids : undefined,
-        terbitkanUlang,
-      );
+      if (ids.length === 0) {
+        setFeedback({
+          tone: "error",
+          message: "Tidak ada peserta didik pada filter saat ini.",
+        });
+        return;
+      }
+      const res = await bulkIssueSiswaPasswords(ids, terbitkanUlang);
       setFeedback({
         tone: "success",
         message: `Kata sandi ujian dibuat untuk ${res.count} peserta didik. Cetak kartu ujian sekarang.`,
@@ -909,9 +942,14 @@ export default function SiswaPage() {
 
     try {
       const ids = filteredStudents.map((s) => String(s.id_siswa));
-      const res = await bulkIssueWaliPasswords(
-        ids.length > 0 ? ids : undefined,
-      );
+      if (ids.length === 0) {
+        setFeedback({
+          tone: "error",
+          message: "Tidak ada peserta didik pada filter saat ini.",
+        });
+        return;
+      }
+      const res = await bulkIssueWaliPasswords(ids);
       setFeedback({
         tone: "success",
         message: `Kata sandi sementara dibuat untuk ${res.count} akun wali murid. Cetak slipnya sekarang.`,
@@ -2405,7 +2443,11 @@ export default function SiswaPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        disabled={bulkSiswaIssuing || bulkSiswaLoading}
+                        disabled={
+                          bulkSiswaIssuing ||
+                          bulkSiswaLoading ||
+                          filteredStudents.length === 0
+                        }
                         onClick={() => void handleExecuteBulkIssueSiswa(false)}
                         className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/40 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-900/50 disabled:opacity-50"
                       >

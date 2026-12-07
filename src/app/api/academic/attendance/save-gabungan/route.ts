@@ -19,6 +19,7 @@ import {
   type StudentAttendanceDraftItem,
   saveClassAttendanceGabungan,
 } from "@/lib/services/class-attendance";
+import { IZIN_PRESENSI_SEMUA_GURU } from "@/lib/validations/cakupan-guru";
 import { MAKS_ROMBEL_GABUNGAN } from "@/lib/validations/class-attendance";
 
 export const runtime = "nodejs";
@@ -70,6 +71,18 @@ export async function POST(request: NextRequest) {
         400,
       );
     }
+    if (
+      parsed.data.drafts.length === 0 ||
+      parsed.data.drafts.length > MAKS_ROMBEL_GABUNGAN
+    ) {
+      return noStoreJson(
+        {
+          sukses: false,
+          pesan: `Presensi gabungan harus berisi 1 sampai ${MAKS_ROMBEL_GABUNGAN} rombel.`,
+        },
+        400,
+      );
+    }
     const drafts = parsed.data.drafts.map((draft) => ({
       ...draft,
       // T-32: tanpa izin semua guru, presensi dicatat atas nama akun sendiri.
@@ -84,7 +97,12 @@ export async function POST(request: NextRequest) {
     for (const draft of drafts) {
       await periksaTanggalPresensi(getServerDatabase(), actor, draft.tanggal);
     }
-    return noStoreJson(await saveClassAttendanceGabungan(drafts));
+    const semuaGuru =
+      actor.isSuperadmin ||
+      actor.permissions.includes(IZIN_PRESENSI_SEMUA_GURU);
+    return noStoreJson(
+      await saveClassAttendanceGabungan(drafts, { semuaGuru }),
+    );
   } catch (error) {
     return toApiErrorResponse(error);
   }
