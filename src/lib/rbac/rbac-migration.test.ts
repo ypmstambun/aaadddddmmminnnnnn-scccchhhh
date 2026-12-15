@@ -230,6 +230,14 @@ describe("dynamic RBAC migration", () => {
       84,
       // v85 — persetujuan pairing perangkat (`perangkat_terdaftar`).
       85,
+      // v86 — lampiran video soal berpotongan (`ujian_video`, `ujian_video_chunk`, `ujian_butir.id_video_soal`).
+      86,
+      // v87 — fondasi penilaian & e-Rapor multi-jenjang (Fase 1).
+      87,
+      // v88 — komponen rapor lengkap, konsolidasi wali & rapor beku (Fase 2).
+      88,
+      // v89 — jembatan e-Rapor 4 jenjang, PDF & WA rapor (Fase 3).
+      89,
     ]);
 
     const sessionColumns = await client.execute(
@@ -265,6 +273,12 @@ describe("dynamic RBAC migration", () => {
     expect(DEFAULT_ROLE_PERMISSIONS.admin).not.toContain(
       "payroll.run.disburse",
     );
+    expect(SUPERADMIN_ONLY_PERMISSIONS.has("grades.unfreeze")).toBe(true);
+    expect(SUPERADMIN_ONLY_PERMISSIONS.has("grades.erapor_mapper")).toBe(true);
+    expect(SENSITIVE_MUTATION_PERMISSIONS.has("grades.freeze")).toBe(true);
+    expect(SENSITIVE_MUTATION_PERMISSIONS.has("grades.publish")).toBe(true);
+    expect(DEFAULT_ROLE_PERMISSIONS.admin).not.toContain("grades.freeze");
+    expect(DEFAULT_ROLE_PERMISSIONS.admin).not.toContain("grades.publish");
 
     // A2-54: hasPermission menolak permission khusus Superadmin untuk non-Superadmin meski ada di array.
     const adminPalsu = {

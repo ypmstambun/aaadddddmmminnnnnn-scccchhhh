@@ -62,6 +62,13 @@ import {
 import { subscribeSyncCompleted } from "@/lib/gateways/sync-status";
 import { getDaftarGuru } from "@/lib/gateways/teacher";
 import { useConfirmDialog } from "@/lib/hooks/useConfirmDialog";
+import {
+  FASE_ROMBEL,
+  type FaseRombel,
+  JENJANG_UNIT,
+  type JenjangUnit,
+  labelKelompokMapel,
+} from "@/lib/validations/jenjang";
 import { susunKombinasiPenugasan } from "@/lib/validations/penugasan-guru";
 import {
   buildRombelSatuanName,
@@ -225,6 +232,7 @@ export default function AkademikPage() {
     keterangan: "",
     urutan: 0,
     status_aktif: 1,
+    jenjang: null,
   });
 
   const [formJurusan, setFormJurusan] = useState<JurusanInput>({
@@ -245,6 +253,7 @@ export default function AkademikPage() {
     ruang_kelas: "",
     is_aktif: 1,
     id_unit: null,
+    fase: null,
   });
 
   // State manajemen tingkat dinamis per unit
@@ -322,6 +331,7 @@ export default function AkademikPage() {
       ruang_kelas: item.ruang_kelas ? String(item.ruang_kelas) : "",
       is_aktif: Number(item.is_aktif ?? 1),
       id_unit: idUnit,
+      fase: (item.fase ? String(item.fase) : null) as FaseRombel | null,
     });
     setModalType("rombel");
   };
@@ -439,6 +449,10 @@ export default function AkademikPage() {
   ) => {
     const preset = PRESET_TINGKAT_TEMPLATES[key];
     if (!preset) return;
+    setFormUnit((prev) => ({
+      ...prev,
+      jenjang: preset.jenjang,
+    }));
     setUnitTingkatList((prev) => {
       const map = new Map<number, string>();
       for (const item of prev) map.set(item.tingkat, item.nama);
@@ -462,6 +476,8 @@ export default function AkademikPage() {
     kkm: 75,
     is_aktif: 1,
     id_unit: null,
+    kode_mapel_dapodik: "",
+    urutan_cetak_rapor: 0,
   });
 
   const [formPenugasan, setFormPenugasan] = useState<GuruMapelInput>({
@@ -500,6 +516,53 @@ export default function AkademikPage() {
       penugasanModalSemua,
     ],
   );
+
+  const bentrokEditPenugasan = useMemo(() => {
+    if (!formPenugasan.id_penugasan) return null;
+    const ta = formPenugasan.id_tahun_ajaran.trim();
+    const rombelId = formPenugasan.id_rombel.trim();
+    const mapelId = formPenugasan.id_mapel.trim();
+    if (!ta || !rombelId || !mapelId) return null;
+    const cocok = penugasanModalSemua.find(
+      (row) =>
+        String(row.id_penugasan ?? "") !== formPenugasan.id_penugasan &&
+        String(row.id_tahun_ajaran ?? "").trim() === ta &&
+        String(row.id_rombel ?? "").trim() === rombelId &&
+        String(row.id_mapel ?? "").trim() === mapelId,
+    );
+    if (!cocok) return null;
+    return String(cocok.nama_guru ?? cocok.id_guru ?? "guru lain");
+  }, [
+    formPenugasan.id_penugasan,
+    formPenugasan.id_tahun_ajaran,
+    formPenugasan.id_rombel,
+    formPenugasan.id_mapel,
+    penugasanModalSemua,
+  ]);
+
+  const handleEditPenugasan = (item: Record<string, unknown>) => {
+    const taId = String(item.id_tahun_ajaran ?? selectedTaForRombel);
+    setFormPenugasan({
+      id_penugasan: String(item.id_penugasan ?? ""),
+      id_tahun_ajaran: taId,
+      id_rombel: String(item.id_rombel ?? ""),
+      id_mapel: String(item.id_mapel ?? ""),
+      id_guru: String(item.id_guru ?? ""),
+    });
+    if (taId && taId === selectedTaForRombel) {
+      setRombelModalPenugasan(rombelList);
+    } else if (taId) {
+      void getDaftarRombel(taId)
+        .then((rows) => setRombelModalPenugasan(rows))
+        .catch(() => setRombelModalPenugasan([]));
+    } else {
+      setRombelModalPenugasan([]);
+    }
+    void getDaftarPenugasanGuru()
+      .then((all) => setPenugasanModalSemua(all))
+      .catch(() => setPenugasanModalSemua(penugasanList));
+    setModalType("penugasan");
+  };
 
   const loadAllData = useCallback(async () => {
     setLoading(true);
@@ -577,14 +640,15 @@ export default function AkademikPage() {
   // Filter Rombel change
   const handleTaFilterChange = async (taId: string) => {
     setSelectedTaForRombel(taId);
+    setSelectedRombelForPenugasan("");
     try {
       const [res, pen] = await Promise.all([
         getDaftarRombel(taId || undefined),
-        getDaftarPenugasanGuru(selectedRombelForPenugasan || undefined),
+        getDaftarPenugasanGuru(),
       ]);
       setRombelList(res);
       setPenugasanList(
-        selectedRombelForPenugasan || !taId
+        !taId
           ? pen
           : pen.filter((p) => String(p.id_tahun_ajaran ?? "") === taId),
       );
@@ -731,6 +795,7 @@ export default function AkademikPage() {
             ruang_kelas: null,
             is_aktif: 1,
             id_unit: formRombel.id_unit,
+            fase: null,
           }));
           const hasil = await simpanRombelMassal(drafts);
           const pesan =
@@ -751,6 +816,26 @@ export default function AkademikPage() {
       } else if (modalType === "mapel") {
         await simpanMapel(formMapel);
       } else if (modalType === "penugasan") {
+        if (formPenugasan.id_penugasan) {
+          if (
+            !formPenugasan.id_tahun_ajaran ||
+            !formPenugasan.id_rombel ||
+            !formPenugasan.id_mapel ||
+            !formPenugasan.id_guru
+          ) {
+            throw new Error(
+              "Tahun ajaran, rombel, mata pelajaran, dan guru wajib dipilih.",
+            );
+          }
+          await simpanPenugasanGuru(formPenugasan);
+          setFeedback({
+            tone: "success",
+            message: "Penugasan guru berhasil diperbarui.",
+          });
+          setModalType(null);
+          void loadAllData();
+          return;
+        }
         if (!formPenugasan.id_tahun_ajaran) {
           throw new Error("Tahun ajaran wajib dipilih.");
         }
@@ -851,6 +936,7 @@ export default function AkademikPage() {
           ruang_kelas: item.ruang_kelas ? String(item.ruang_kelas) : "",
           is_aktif: Number(item.is_aktif),
           id_unit: unit,
+          fase: (item.fase ? String(item.fase) : null) as FaseRombel | null,
         });
       }
       setFeedback({
@@ -932,6 +1018,7 @@ export default function AkademikPage() {
                         // unit baru tidak melompat ke urutan pertama dropdown.
                         urutan: unitList.length,
                         status_aktif: 1,
+                        jenjang: null,
                       });
                       setUnitDeskripsi("");
                       setUnitTingkatList([]);
@@ -992,6 +1079,7 @@ export default function AkademikPage() {
                         ruang_kelas: "",
                         is_aktif: 1,
                         id_unit: defaultUnit,
+                        fase: null,
                       });
                     } else if (activeTab === "mapel") {
                       setFormMapel({
@@ -1003,6 +1091,8 @@ export default function AkademikPage() {
                         kkm: 75,
                         is_aktif: 1,
                         id_unit: null,
+                        kode_mapel_dapodik: "",
+                        urutan_cetak_rapor: 0,
                       });
                     } else if (activeTab === "penugasan") {
                       const taAwal =
@@ -1018,6 +1108,7 @@ export default function AkademikPage() {
                       );
                       setRombelModalPenugasan(rombelList);
                       setFormPenugasan({
+                        id_penugasan: undefined,
                         id_tahun_ajaran: taAwal,
                         id_rombel: selectedRombelForPenugasan || "",
                         id_mapel: "",
@@ -1158,11 +1249,16 @@ export default function AkademikPage() {
               penugasanList={penugasanList}
               rombelList={rombelList}
               guruList={guruList}
+              tahunAjaranList={tahunAjaranList}
+              selectedTaForRombel={selectedTaForRombel}
+              unitList={unitList}
               selectedRombelForPenugasan={selectedRombelForPenugasan}
               loading={loading}
               canManage={canManage}
+              handleTaFilterChange={handleTaFilterChange}
               handleRombelFilterChange={handleRombelFilterChange}
               handleDeleteItem={handleDeleteItem}
+              onEditPenugasan={handleEditPenugasan}
             />
           ) : null}
 
@@ -1199,7 +1295,9 @@ export default function AkademikPage() {
                       ? "Kelola Rombel / Kelas"
                       : modalType === "mapel"
                         ? "Kelola Mata Pelajaran"
-                        : "Kelola Penugasan Guru"
+                        : formPenugasan.id_penugasan
+                          ? "Ubah Penugasan Guru"
+                          : "Tambah Penugasan Guru"
             }
             maxWidth={modalType === "rombel" ? "max-w-3xl" : "max-w-xl"}
           >
@@ -1364,6 +1462,36 @@ export default function AkademikPage() {
 
                   <div>
                     <label
+                      htmlFor="unit-jenjang"
+                      className="block text-xs font-semibold text-slate-300"
+                    >
+                      Jenjang Pendidikan (Kurikulum & e-Rapor)
+                    </label>
+                    <select
+                      id="unit-jenjang"
+                      value={formUnit.jenjang ?? ""}
+                      onChange={(e) =>
+                        setFormUnit({
+                          ...formUnit,
+                          jenjang: (e.target.value ||
+                            null) as JenjangUnit | null,
+                        })
+                      }
+                      className="mt-1 w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+                    >
+                      <option value="">
+                        Belum diatur (mode kompatibilitas)
+                      </option>
+                      {JENJANG_UNIT.map((j) => (
+                        <option key={j} value={j}>
+                          {j}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
                       htmlFor="unit-deskripsi"
                       className="block text-xs font-semibold text-slate-300"
                     >
@@ -1512,10 +1640,17 @@ export default function AkademikPage() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleApplyPresetToUnit("smk_sma")}
+                          onClick={() => handleApplyPresetToUnit("sma")}
                           className="rounded-lg border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-white/10"
                         >
-                          + SMA/SMK (Kelas 10-12)
+                          + SMA (Kelas 10-12)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleApplyPresetToUnit("smk")}
+                          className="rounded-lg border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-white/10"
+                        >
+                          + SMK (Kelas 10-12)
                         </button>
                         <button
                           type="button"
@@ -1906,6 +2041,35 @@ export default function AkademikPage() {
                           />
                         </div>
                       </div>
+                      <div>
+                        <label
+                          htmlFor="rom-fase"
+                          className="block text-xs font-semibold text-slate-300"
+                        >
+                          Fase Kurikulum
+                        </label>
+                        <select
+                          id="rom-fase"
+                          value={formRombel.fase ?? ""}
+                          onChange={(e) =>
+                            setFormRombel({
+                              ...formRombel,
+                              fase: (e.target.value ||
+                                null) as FaseRombel | null,
+                            })
+                          }
+                          className="mt-1 w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+                        >
+                          <option value="">
+                            Otomatis dari Jenjang Unit &amp; Tingkat
+                          </option>
+                          {FASE_ROMBEL.map((f) => (
+                            <option key={f} value={f}>
+                              Fase {f}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </>
                   )}
                 </>
@@ -1965,25 +2129,53 @@ export default function AkademikPage() {
                           value="Wajib"
                           className="bg-slate-900 text-slate-100"
                         >
-                          Wajib (Umum)
+                          {labelKelompokMapel(
+                            "Wajib",
+                            unitList.find(
+                              (u) =>
+                                String(u.id_unit) ===
+                                String(formMapel.id_unit ?? ""),
+                            )?.jenjang as string | undefined,
+                          )}
                         </option>
                         <option
                           value="Peminatan"
                           className="bg-slate-900 text-slate-100"
                         >
-                          Peminatan Kejuruan
+                          {labelKelompokMapel(
+                            "Peminatan",
+                            unitList.find(
+                              (u) =>
+                                String(u.id_unit) ===
+                                String(formMapel.id_unit ?? ""),
+                            )?.jenjang as string | undefined,
+                          )}
                         </option>
                         <option
                           value="Muatan Lokal"
                           className="bg-slate-900 text-slate-100"
                         >
-                          Muatan Lokal
+                          {labelKelompokMapel(
+                            "Muatan Lokal",
+                            unitList.find(
+                              (u) =>
+                                String(u.id_unit) ===
+                                String(formMapel.id_unit ?? ""),
+                            )?.jenjang as string | undefined,
+                          )}
                         </option>
                         <option
                           value="Kejuruan"
                           className="bg-slate-900 text-slate-100"
                         >
-                          Kejuruan
+                          {labelKelompokMapel(
+                            "Kejuruan",
+                            unitList.find(
+                              (u) =>
+                                String(u.id_unit) ===
+                                String(formMapel.id_unit ?? ""),
+                            )?.jenjang as string | undefined,
+                          )}
                         </option>
                       </select>
                     </div>
@@ -2071,7 +2263,7 @@ export default function AkademikPage() {
                         htmlFor="map-kkm"
                         className="block text-xs font-semibold text-slate-300"
                       >
-                        KKM (Ketuntasan Minimal)
+                        KKTP / KKM Default
                       </label>
                       <input
                         id="map-kkm"
@@ -2089,118 +2281,325 @@ export default function AkademikPage() {
                       />
                     </div>
                   </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="map-dapodik"
+                        className="block text-xs font-semibold text-slate-300"
+                      >
+                        Kode Mapel Dapodik (Opsional)
+                      </label>
+                      <input
+                        id="map-dapodik"
+                        type="text"
+                        maxLength={40}
+                        value={formMapel.kode_mapel_dapodik ?? ""}
+                        onChange={(e) =>
+                          setFormMapel({
+                            ...formMapel,
+                            kode_mapel_dapodik: e.target.value,
+                          })
+                        }
+                        placeholder="cth: 4001"
+                        className="mt-1 w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="map-urutan-rapor"
+                        className="block text-xs font-semibold text-slate-300"
+                      >
+                        Urutan Cetak Rapor
+                      </label>
+                      <input
+                        id="map-urutan-rapor"
+                        type="number"
+                        min={0}
+                        max={999}
+                        value={formMapel.urutan_cetak_rapor ?? 0}
+                        onChange={(e) =>
+                          setFormMapel({
+                            ...formMapel,
+                            urutan_cetak_rapor: Number(e.target.value) || 0,
+                          })
+                        }
+                        className="mt-1 w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
                 </>
               ) : null}
 
               {modalType === "penugasan" ? (
-                <>
-                  <div>
-                    <label
-                      htmlFor="pen-ta"
-                      className="block text-xs font-semibold text-slate-300"
-                    >
-                      Tahun Ajaran
-                    </label>
-                    <PilihCari
-                      id="pen-ta"
-                      value={formPenugasan.id_tahun_ajaran}
-                      onChange={(e) => {
-                        const nextTa = e.target.value;
-                        setFormPenugasan({
-                          ...formPenugasan,
-                          id_tahun_ajaran: nextTa,
-                        });
-                        setRombelPenugasanDipilih(new Set());
-                        if (nextTa) {
-                          void getDaftarRombel(nextTa)
-                            .then((rows) => setRombelModalPenugasan(rows))
-                            .catch(() => setRombelModalPenugasan([]));
-                        } else {
-                          setRombelModalPenugasan([]);
-                        }
-                      }}
-                      className="mt-1 w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
-                    >
-                      {tahunAjaranList.map((ta) => (
-                        <option
-                          key={String(ta.id_tahun_ajaran)}
-                          value={String(ta.id_tahun_ajaran)}
-                          className="bg-slate-900 text-slate-100"
-                        >
-                          {String(ta.nama_tahun)} ({String(ta.semester)})
-                        </option>
-                      ))}
-                    </PilihCari>
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="pen-guru"
-                      className="block text-xs font-semibold text-slate-300"
-                    >
-                      Guru Pengampu
-                    </label>
-                    <PilihCari
-                      id="pen-guru"
-                      value={formPenugasan.id_guru}
-                      onChange={(e) =>
-                        setFormPenugasan({
-                          ...formPenugasan,
-                          id_guru: e.target.value,
-                        })
-                      }
-                      className="mt-1 w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
-                    >
-                      {guruList.map((g) => (
-                        <option
-                          key={String(g.id_guru)}
-                          value={String(g.id_guru)}
-                          className="bg-slate-900 text-slate-100"
-                        >
-                          {String(g.nama)} {g.nip ? `(${String(g.nip)})` : ""}
-                        </option>
-                      ))}
-                    </PilihCari>
-                  </div>
-                  <PilihMapelDropdown
-                    id="pen-mapel-banyak"
-                    label="Mata Pelajaran (boleh pilih lebih dari satu)"
-                    mapelList={mapelList}
-                    onChange={setMapelPenugasanDipilih}
-                    terpilih={mapelPenugasanDipilih}
-                  />
-                  <PilihKelasRombelDropdown
-                    id="pen-rombel-banyak"
-                    label="Kelas & Rombel (boleh lintas jenjang)"
-                    onChange={setRombelPenugasanDipilih}
-                    pesanKosong="Belum ada rombel pada tahun ajaran yang dipilih."
-                    rombelList={rombelModalPenugasan}
-                    terpilih={rombelPenugasanDipilih}
-                  />
-                  {kombinasiPenugasan.totalDipilih > 0 ? (
-                    <div className="rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2 text-xs text-slate-300 space-y-1">
-                      <p>
-                        Pratinjau kombinasi:{" "}
-                        <strong className="text-sky-300">
-                          {kombinasiPenugasan.akanDibuat.length} penugasan baru
-                        </strong>{" "}
-                        dari {kombinasiPenugasan.totalDipilih} pasangan.
-                      </p>
-                      {kombinasiPenugasan.sudahSama > 0 ? (
-                        <p className="text-slate-400">
-                          {kombinasiPenugasan.sudahSama} pasangan sudah
-                          ditugaskan ke guru ini (otomatis dilewati).
-                        </p>
-                      ) : null}
-                      {kombinasiPenugasan.bentrokGuruLain.length > 0 ? (
-                        <p className="text-amber-300">
-                          {kombinasiPenugasan.bentrokGuruLain.length} pasangan
-                          sudah diampu guru lain pada tahun ajaran ini (tidak
-                          akan ditimpa).
-                        </p>
-                      ) : null}
+                formPenugasan.id_penugasan ? (
+                  <>
+                    <div>
+                      <label
+                        htmlFor="pen-edit-ta"
+                        className="block text-xs font-semibold text-slate-300"
+                      >
+                        Tahun Ajaran
+                      </label>
+                      <PilihCari
+                        id="pen-edit-ta"
+                        value={formPenugasan.id_tahun_ajaran}
+                        onChange={(e) => {
+                          const nextTa = e.target.value;
+                          setFormPenugasan({
+                            ...formPenugasan,
+                            id_tahun_ajaran: nextTa,
+                            id_rombel: "",
+                          });
+                          if (nextTa) {
+                            void getDaftarRombel(nextTa)
+                              .then((rows) => setRombelModalPenugasan(rows))
+                              .catch(() => setRombelModalPenugasan([]));
+                          } else {
+                            setRombelModalPenugasan([]);
+                          }
+                        }}
+                        className="mt-1 w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+                      >
+                        {tahunAjaranList.map((ta) => (
+                          <option
+                            key={String(ta.id_tahun_ajaran)}
+                            value={String(ta.id_tahun_ajaran)}
+                            className="bg-slate-900 text-slate-100"
+                          >
+                            {String(ta.nama_tahun)} ({String(ta.semester)})
+                          </option>
+                        ))}
+                      </PilihCari>
                     </div>
-                  ) : null}
-                </>
+                    <div>
+                      <label
+                        htmlFor="pen-edit-rombel"
+                        className="block text-xs font-semibold text-slate-300"
+                      >
+                        Rombel / Kelas
+                      </label>
+                      <PilihCari
+                        id="pen-edit-rombel"
+                        value={formPenugasan.id_rombel}
+                        onChange={(e) =>
+                          setFormPenugasan({
+                            ...formPenugasan,
+                            id_rombel: e.target.value,
+                          })
+                        }
+                        className="mt-1 w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+                      >
+                        <option
+                          value=""
+                          className="bg-slate-900 text-slate-100"
+                        >
+                          -- Pilih Rombel --
+                        </option>
+                        {rombelModalPenugasan.map((rom) => (
+                          <option
+                            key={String(rom.id_rombel)}
+                            value={String(rom.id_rombel)}
+                            className="bg-slate-900 text-slate-100"
+                          >
+                            {String(rom.nama_rombel)}
+                          </option>
+                        ))}
+                      </PilihCari>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="pen-edit-mapel"
+                        className="block text-xs font-semibold text-slate-300"
+                      >
+                        Mata Pelajaran
+                      </label>
+                      <PilihCari
+                        id="pen-edit-mapel"
+                        value={formPenugasan.id_mapel}
+                        onChange={(e) =>
+                          setFormPenugasan({
+                            ...formPenugasan,
+                            id_mapel: e.target.value,
+                          })
+                        }
+                        className="mt-1 w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+                      >
+                        <option
+                          value=""
+                          className="bg-slate-900 text-slate-100"
+                        >
+                          -- Pilih Mata Pelajaran --
+                        </option>
+                        {mapelList.map((m) => (
+                          <option
+                            key={String(m.id_mapel)}
+                            value={String(m.id_mapel)}
+                            className="bg-slate-900 text-slate-100"
+                          >
+                            {String(m.nama_mapel)} ({String(m.beban_jam)} JP)
+                          </option>
+                        ))}
+                      </PilihCari>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="pen-edit-guru"
+                        className="block text-xs font-semibold text-slate-300"
+                      >
+                        Guru Pengampu
+                      </label>
+                      <PilihCari
+                        id="pen-edit-guru"
+                        value={formPenugasan.id_guru}
+                        onChange={(e) =>
+                          setFormPenugasan({
+                            ...formPenugasan,
+                            id_guru: e.target.value,
+                          })
+                        }
+                        className="mt-1 w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+                      >
+                        <option
+                          value=""
+                          className="bg-slate-900 text-slate-100"
+                        >
+                          -- Pilih Guru --
+                        </option>
+                        {guruList.map((g) => (
+                          <option
+                            key={String(g.id_guru)}
+                            value={String(g.id_guru)}
+                            className="bg-slate-900 text-slate-100"
+                          >
+                            {String(g.nama)} {g.nip ? `(${String(g.nip)})` : ""}
+                          </option>
+                        ))}
+                      </PilihCari>
+                    </div>
+                    {bentrokEditPenugasan ? (
+                      <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+                        Pasangan rombel &amp; mata pelajaran ini sudah diampu
+                        oleh <strong>{bentrokEditPenugasan}</strong> pada tahun
+                        ajaran yang sama.
+                      </div>
+                    ) : null}
+                    <div className="rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2 text-xs leading-5 text-slate-400">
+                      Perubahan guru pengampu langsung memperbarui hak akses
+                      nilai/TP dan spesialisasi guru, tetapi tidak otomatis
+                      mengubah slot pada tab Jadwal Mengajar.
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <label
+                        htmlFor="pen-ta"
+                        className="block text-xs font-semibold text-slate-300"
+                      >
+                        Tahun Ajaran
+                      </label>
+                      <PilihCari
+                        id="pen-ta"
+                        value={formPenugasan.id_tahun_ajaran}
+                        onChange={(e) => {
+                          const nextTa = e.target.value;
+                          setFormPenugasan({
+                            ...formPenugasan,
+                            id_tahun_ajaran: nextTa,
+                          });
+                          setRombelPenugasanDipilih(new Set());
+                          if (nextTa) {
+                            void getDaftarRombel(nextTa)
+                              .then((rows) => setRombelModalPenugasan(rows))
+                              .catch(() => setRombelModalPenugasan([]));
+                          } else {
+                            setRombelModalPenugasan([]);
+                          }
+                        }}
+                        className="mt-1 w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+                      >
+                        {tahunAjaranList.map((ta) => (
+                          <option
+                            key={String(ta.id_tahun_ajaran)}
+                            value={String(ta.id_tahun_ajaran)}
+                            className="bg-slate-900 text-slate-100"
+                          >
+                            {String(ta.nama_tahun)} ({String(ta.semester)})
+                          </option>
+                        ))}
+                      </PilihCari>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="pen-guru"
+                        className="block text-xs font-semibold text-slate-300"
+                      >
+                        Guru Pengampu
+                      </label>
+                      <PilihCari
+                        id="pen-guru"
+                        value={formPenugasan.id_guru}
+                        onChange={(e) =>
+                          setFormPenugasan({
+                            ...formPenugasan,
+                            id_guru: e.target.value,
+                          })
+                        }
+                        className="mt-1 w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+                      >
+                        {guruList.map((g) => (
+                          <option
+                            key={String(g.id_guru)}
+                            value={String(g.id_guru)}
+                            className="bg-slate-900 text-slate-100"
+                          >
+                            {String(g.nama)} {g.nip ? `(${String(g.nip)})` : ""}
+                          </option>
+                        ))}
+                      </PilihCari>
+                    </div>
+                    <PilihMapelDropdown
+                      id="pen-mapel-banyak"
+                      label="Mata Pelajaran (boleh pilih lebih dari satu)"
+                      mapelList={mapelList}
+                      onChange={setMapelPenugasanDipilih}
+                      terpilih={mapelPenugasanDipilih}
+                    />
+                    <PilihKelasRombelDropdown
+                      id="pen-rombel-banyak"
+                      label="Kelas & Rombel (boleh lintas jenjang)"
+                      onChange={setRombelPenugasanDipilih}
+                      pesanKosong="Belum ada rombel pada tahun ajaran yang dipilih."
+                      rombelList={rombelModalPenugasan}
+                      terpilih={rombelPenugasanDipilih}
+                    />
+                    {kombinasiPenugasan.totalDipilih > 0 ? (
+                      <div className="space-y-1 rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2 text-xs text-slate-300">
+                        <p>
+                          Pratinjau kombinasi:{" "}
+                          <strong className="text-sky-300">
+                            {kombinasiPenugasan.akanDibuat.length} penugasan
+                            baru
+                          </strong>{" "}
+                          dari {kombinasiPenugasan.totalDipilih} pasangan.
+                        </p>
+                        {kombinasiPenugasan.sudahSama > 0 ? (
+                          <p className="text-slate-400">
+                            {kombinasiPenugasan.sudahSama} pasangan sudah
+                            ditugaskan ke guru ini (otomatis dilewati).
+                          </p>
+                        ) : null}
+                        {kombinasiPenugasan.bentrokGuruLain.length > 0 ? (
+                          <p className="text-amber-300">
+                            {kombinasiPenugasan.bentrokGuruLain.length} pasangan
+                            sudah diampu guru lain pada tahun ajaran ini (tidak
+                            akan ditimpa).
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </>
+                )
               ) : null}
 
               <div className="mt-4 flex items-center justify-end gap-2 border-t border-white/10 pt-4">

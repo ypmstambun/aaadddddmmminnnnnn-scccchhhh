@@ -73,8 +73,16 @@ describe("Schema Consistency & Zero-Drift Guard", () => {
         'jejak_mutasi', 'perangkat_terdaftar',
         'app_payroll_slip_setting', 'payroll_slip_email',
         'guru_portal_session', 'siswa_kredensial', 'siswa_portal_session',
-        'ujian_gambar', 'ujian_paket', 'ujian_butir',
-        'ujian_jadwal', 'ujian_peserta', 'ujian_jawaban', 'ujian_pelanggaran'
+        'ujian_gambar', 'ujian_video', 'ujian_video_chunk', 'ujian_paket', 'ujian_butir',
+        'ujian_jadwal', 'ujian_peserta', 'ujian_jawaban', 'ujian_pelanggaran',
+        'penilaian_config', 'master_tp', 'nilai_penilaian_tp',
+        'nilai_formatif_tp', 'nilai_deskripsi_mapel',
+        'kokurikuler_projek', 'kokurikuler_nilai',
+        'ekskul_master', 'ekskul_anggota_nilai',
+        'prestasi_siswa', 'pkl_nilai_smk',
+        'fisik_kesehatan_sd', 'catatan_wali_kelas',
+        'rapor_snapshot', 'rapor_audit_log',
+        'erapor_export_profile'
       );
     `);
     const tableCount = Number(tablesRes.rows[0]?.count ?? 0);
@@ -183,6 +191,121 @@ describe("Schema Consistency & Zero-Drift Guard", () => {
       expect(await isDatabaseSchemaReady(dbV83)).toBe(true);
     } finally {
       dbV83.close();
+    }
+  });
+
+  test("migrasi v86 menambah id_video_soal pada ujian_butir serta tabel ujian_video dan ujian_video_chunk secara idempoten", async () => {
+    const dbV85 = createClient({ url: "file::memory:" });
+    try {
+      await initDatabaseSchema(dbV85);
+      await dbV85.executeMultiple(`
+        DROP TABLE ujian_video_chunk;
+        DROP TABLE ujian_video;
+        DROP TABLE ujian_butir;
+        CREATE TABLE ujian_butir (
+          id_butir TEXT PRIMARY KEY,
+          id_paket TEXT NOT NULL,
+          urutan INTEGER NOT NULL DEFAULT 1,
+          tipe TEXT NOT NULL CHECK (tipe IN ('pg', 'isian_angka', 'isian_singkat', 'uraian')),
+          pertanyaan_teks TEXT NOT NULL,
+          id_gambar_soal TEXT,
+          opsi_json TEXT,
+          kunci_json TEXT,
+          pembahasan_teks TEXT,
+          bobot_poin REAL NOT NULL DEFAULT 1 CHECK (bobot_poin > 0),
+          izinkan_foto_jawaban INTEGER NOT NULL DEFAULT 0 CHECK (izinkan_foto_jawaban IN (0, 1)),
+          is_anulir INTEGER NOT NULL DEFAULT 0 CHECK (is_anulir IN (0, 1)),
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        DELETE FROM schema_migration WHERE version >= 86;
+      `);
+
+      await initDatabaseSchema(dbV85);
+      await initDatabaseSchema(dbV85);
+
+      const butirCols = await dbV85.execute("PRAGMA table_info(ujian_butir);");
+      expect(butirCols.rows.map((r) => String(r.name))).toContain(
+        "id_video_soal",
+      );
+
+      const videoTables = await dbV85.execute(
+        "SELECT COUNT(*) AS total FROM sqlite_master WHERE type = 'table' AND name IN ('ujian_video', 'ujian_video_chunk');",
+      );
+      expect(Number(videoTables.rows[0]?.total ?? 0)).toBe(2);
+      expect(await isDatabaseSchemaReady(dbV85)).toBe(true);
+    } finally {
+      dbV85.close();
+    }
+  });
+
+  test("migrasi v87 menambah kolom multi-jenjang & 5 tabel fondasi penilaian secara idempoten", async () => {
+    const dbV86 = createClient({ url: "file::memory:" });
+    try {
+      await initDatabaseSchema(dbV86);
+      await dbV86.executeMultiple(`
+        DROP TABLE penilaian_config;
+        DROP TABLE master_tp;
+        DROP TABLE nilai_penilaian_tp;
+        DROP TABLE nilai_formatif_tp;
+        DROP TABLE nilai_deskripsi_mapel;
+        DELETE FROM schema_migration WHERE version >= 87;
+      `);
+
+      await initDatabaseSchema(dbV86);
+      await initDatabaseSchema(dbV86);
+
+      const newTables = await dbV86.execute(
+        "SELECT COUNT(*) AS total FROM sqlite_master WHERE type = 'table' AND name IN ('penilaian_config', 'master_tp', 'nilai_penilaian_tp', 'nilai_formatif_tp', 'nilai_deskripsi_mapel');",
+      );
+      expect(Number(newTables.rows[0]?.total ?? 0)).toBe(5);
+      expect(await isDatabaseSchemaReady(dbV86)).toBe(true);
+    } finally {
+      dbV86.close();
+    }
+  });
+
+  test("migrasi v88 menambah kolom UKS serta 10 tabel komponen rapor & rapor beku secara idempoten", async () => {
+    const dbV87 = createClient({ url: "file::memory:" });
+    try {
+      await initDatabaseSchema(dbV87);
+      await dbV87.executeMultiple(`
+        DROP TABLE kokurikuler_projek;
+        DROP TABLE kokurikuler_nilai;
+        DROP TABLE ekskul_master;
+        DROP TABLE ekskul_anggota_nilai;
+        DROP TABLE prestasi_siswa;
+        DROP TABLE pkl_nilai_smk;
+        DROP TABLE fisik_kesehatan_sd;
+        DROP TABLE catatan_wali_kelas;
+        DROP TABLE rapor_snapshot;
+        DROP TABLE rapor_audit_log;
+        DROP TABLE erapor_export_profile;
+        DELETE FROM schema_migration WHERE version >= 88;
+      `);
+
+      await initDatabaseSchema(dbV87);
+      await initDatabaseSchema(dbV87);
+
+      const uksCols = await dbV87.execute("PRAGMA table_info(uks_kunjungan);");
+      expect(uksCols.rows.map((r) => String(r.name))).toEqual(
+        expect.arrayContaining(["tinggi_cm", "berat_kg"]),
+      );
+
+      const newTables = await dbV87.execute(
+        `SELECT COUNT(*) AS total FROM sqlite_master WHERE type = 'table' AND name IN (
+          'kokurikuler_projek', 'kokurikuler_nilai',
+          'ekskul_master', 'ekskul_anggota_nilai',
+          'prestasi_siswa', 'pkl_nilai_smk',
+          'fisik_kesehatan_sd', 'catatan_wali_kelas',
+          'rapor_snapshot', 'rapor_audit_log',
+          'erapor_export_profile'
+        );`,
+      );
+      expect(Number(newTables.rows[0]?.total ?? 0)).toBe(11);
+      expect(await isDatabaseSchemaReady(dbV87)).toBe(true);
+    } finally {
+      dbV87.close();
     }
   });
 });

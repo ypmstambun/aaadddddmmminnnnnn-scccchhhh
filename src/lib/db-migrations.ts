@@ -120,6 +120,10 @@ const PORTAL_UJIAN_BANK_SOAL_MIGRATION_VERSION = 82;
 const PORTAL_UJIAN_PELAKSANAAN_MIGRATION_VERSION = 83;
 const PORTAL_UJIAN_KEAMANAN_MIGRATION_VERSION = 84;
 const PERANGKAT_PERSETUJUAN_MIGRATION_VERSION = 85;
+const PORTAL_UJIAN_VIDEO_MIGRATION_VERSION = 86;
+const PENILAIAN_ERAPOR_FASE1_MIGRATION_VERSION = 87;
+const PENILAIAN_ERAPOR_FASE2_MIGRATION_VERSION = 88;
+const PENILAIAN_ERAPOR_FASE3_MIGRATION_VERSION = 89;
 
 /**
  * Bentuk `akademik_jam_pelajaran` sejak v60: jenis `Pulang`, cakupan unit +
@@ -665,6 +669,11 @@ export async function runDatabaseMigrations(client: Client) {
       "tutup_buku_enabled",
       "ALTER TABLE app_wa_config ADD COLUMN tutup_buku_enabled INTEGER NOT NULL DEFAULT 0;",
     ],
+    [
+      "app_wa_config",
+      "rapor_enabled",
+      "ALTER TABLE app_wa_config ADD COLUMN rapor_enabled INTEGER NOT NULL DEFAULT 0;",
+    ],
     // Vonis verifikasi wajah pada foto bukti (v38). Cerminan `ensure_column`
     // di `turso.rs` dan `storage.rs`.
     [
@@ -926,7 +935,7 @@ export async function runDatabaseMigrations(client: Client) {
     sql: "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notifikasi_wa';",
   });
   const ddlNotif = String(notifDdl.rows[0]?.sql ?? "");
-  if (ddlNotif && !ddlNotif.includes("'tutup_buku'")) {
+  if (ddlNotif && !ddlNotif.includes("'rapor'")) {
     // Irisan kolom, bukan daftar tetap (cermin `storage.rs`/`turso.rs`): tabel
     // lama bisa belum punya `klaim_oleh`/`klaim_sampai`, dan tabel yang sudah
     // punya tidak boleh kehilangan klaim pengiriman yang sedang berjalan.
@@ -955,7 +964,7 @@ export async function runDatabaseMigrations(client: Client) {
         `CREATE TABLE notifikasi_wa__rebuild (
           id_notifikasi TEXT PRIMARY KEY,
           dedupe_key TEXT NOT NULL,
-          jenis TEXT NOT NULL CHECK (jenis IN ('scan_masuk', 'scan_pulang', 'bolos', 'ambang_alfa', 'koreksi_admin', 'import_manual', 'uks', 'tagihan', 'tutup_buku')),
+          jenis TEXT NOT NULL CHECK (jenis IN ('scan_masuk', 'scan_pulang', 'bolos', 'ambang_alfa', 'koreksi_admin', 'import_manual', 'uks', 'tagihan', 'tutup_buku', 'rapor')),
           id_siswa TEXT,
           tujuan_nomor TEXT NOT NULL,
           isi_pesan TEXT NOT NULL,
@@ -1435,7 +1444,8 @@ export async function runDatabaseMigrations(client: Client) {
       kapasitas INTEGER NOT NULL DEFAULT 36,
       ruang_kelas TEXT,
       is_aktif INTEGER NOT NULL DEFAULT 1 CHECK (is_aktif IN (0, 1)),
-      id_unit TEXT
+      id_unit TEXT,
+      fase TEXT CHECK (fase IS NULL OR fase IN ('Fondasi', 'A', 'B', 'C', 'D', 'E', 'F'))
     );
   `);
 
@@ -1449,7 +1459,9 @@ export async function runDatabaseMigrations(client: Client) {
       beban_jam INTEGER NOT NULL DEFAULT 2 CHECK (beban_jam > 0),
       kkm INTEGER NOT NULL DEFAULT 75,
       is_aktif INTEGER NOT NULL DEFAULT 1 CHECK (is_aktif IN (0, 1)),
-      id_unit TEXT
+      id_unit TEXT,
+      kode_mapel_dapodik TEXT,
+      urutan_cetak_rapor INTEGER NOT NULL DEFAULT 0
     );
   `);
 
@@ -1637,6 +1649,7 @@ export async function runDatabaseMigrations(client: Client) {
       paraf_nama TEXT,
       paraf_operator TEXT,
       paraf_at TEXT,
+      tp_ids TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -2383,7 +2396,7 @@ export async function runDatabaseMigrations(client: Client) {
     CREATE TABLE IF NOT EXISTS notifikasi_wa (
       id_notifikasi TEXT PRIMARY KEY,
       dedupe_key TEXT NOT NULL,
-      jenis TEXT NOT NULL CHECK (jenis IN ('scan_masuk', 'scan_pulang', 'bolos', 'ambang_alfa', 'koreksi_admin', 'import_manual', 'uks', 'tagihan', 'tutup_buku')),
+      jenis TEXT NOT NULL CHECK (jenis IN ('scan_masuk', 'scan_pulang', 'bolos', 'ambang_alfa', 'koreksi_admin', 'import_manual', 'uks', 'tagihan', 'tutup_buku', 'rapor')),
       id_siswa TEXT,
       tujuan_nomor TEXT NOT NULL,
       isi_pesan TEXT NOT NULL,
@@ -2416,6 +2429,7 @@ export async function runDatabaseMigrations(client: Client) {
       uks_enabled INTEGER NOT NULL DEFAULT 0,
       tagihan_enabled INTEGER NOT NULL DEFAULT 0,
       tutup_buku_enabled INTEGER NOT NULL DEFAULT 0,
+      rapor_enabled INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -2833,6 +2847,7 @@ export async function runDatabaseMigrations(client: Client) {
       kkm INTEGER NOT NULL DEFAULT 75,
       nilai_maks INTEGER NOT NULL DEFAULT 100,
       catatan TEXT,
+      peran_kurikulum TEXT CHECK (peran_kurikulum IS NULL OR peran_kurikulum IN ('sumatif_lm', 'sts', 'sas', 'lainnya')),
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -2877,6 +2892,7 @@ export async function runDatabaseMigrations(client: Client) {
       keterangan TEXT,
       urutan INTEGER NOT NULL DEFAULT 0,
       status_aktif INTEGER NOT NULL DEFAULT 1 CHECK (status_aktif IN (0, 1)),
+      jenjang TEXT CHECK (jenjang IS NULL OR jenjang IN ('PAUD', 'SD', 'SMP', 'SMA', 'SMK', 'UMUM')),
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -3421,6 +3437,7 @@ export async function runDatabaseMigrations(client: Client) {
       tipe TEXT NOT NULL CHECK (tipe IN ('pg', 'isian_angka', 'isian_singkat', 'uraian')),
       pertanyaan_teks TEXT NOT NULL,
       id_gambar_soal TEXT,
+      id_video_soal TEXT,
       opsi_json TEXT,
       kunci_json TEXT,
       pembahasan_teks TEXT,
@@ -3947,6 +3964,48 @@ export async function runDatabaseMigrations(client: Client) {
     sql: `INSERT OR IGNORE INTO schema_migration (version, name, applied_at)
           VALUES (?, 'perangkat-persetujuan', ?);`,
     args: [PERANGKAT_PERSETUJUAN_MIGRATION_VERSION, now],
+  });
+
+  // v86: lampiran video soal berpotongan (khusus cloud).
+  // DDL wajib identik dengan `turso.rs`.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS ujian_video (
+      id_video TEXT PRIMARY KEY,
+      mime_type TEXT NOT NULL CHECK (mime_type IN ('video/mp4', 'video/webm')),
+      ukuran_byte INTEGER NOT NULL CHECK (ukuran_byte > 0 AND ukuran_byte <= 10485760),
+      jumlah_potongan INTEGER NOT NULL CHECK (jumlah_potongan >= 1 AND jumlah_potongan <= 16),
+      status TEXT NOT NULL DEFAULT 'unggah' CHECK (status IN ('unggah', 'siap')),
+      diunggah_oleh TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS ujian_video_chunk (
+      id_video TEXT NOT NULL,
+      indeks INTEGER NOT NULL CHECK (indeks >= 0 AND indeks < 16),
+      ukuran_byte INTEGER NOT NULL CHECK (ukuran_byte > 0 AND ukuran_byte <= 1048576),
+      data_blob BLOB NOT NULL,
+      PRIMARY KEY (id_video, indeks)
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_ujian_video_pengunggah ON ujian_video(diunggah_oleh, status, created_at);",
+  );
+  const butirColsResult = await client.execute(
+    "PRAGMA table_info(ujian_butir);",
+  );
+  const butirCols = new Set(
+    butirColsResult.rows.map((row) => String(row.name)),
+  );
+  if (!butirCols.has("id_video_soal")) {
+    await client.execute(
+      "ALTER TABLE ujian_butir ADD COLUMN id_video_soal TEXT;",
+    );
+  }
+  await client.execute({
+    sql: `INSERT OR IGNORE INTO schema_migration (version, name, applied_at)
+          VALUES (?, 'portal-ujian-video', ?);`,
+    args: [PORTAL_UJIAN_VIDEO_MIGRATION_VERSION, now],
   });
 
   // v66: notifikasi grup Telegram, cloud-only seperti `app_wa_config`. DDL
@@ -4911,6 +4970,417 @@ export async function runDatabaseMigrations(client: Client) {
     sql: `INSERT OR IGNORE INTO schema_migration (version, name, applied_at)
           VALUES (?, 'hris-transfer-lapor-reimburse', ?);`,
     args: [HRIS_TRANSFER_MIGRATION_VERSION, now],
+  });
+
+  // ── v87: Fondasi Penilaian & e-Rapor Multi-Jenjang (Fase 1) ──
+  // Kolom tambahan (setelah seluruh rebuild tabel lama) + 5 tabel tersinkronisasi baru.
+  for (const [table, column, sql] of [
+    [
+      "akademik_unit",
+      "jenjang",
+      "ALTER TABLE akademik_unit ADD COLUMN jenjang TEXT CHECK (jenjang IS NULL OR jenjang IN ('PAUD', 'SD', 'SMP', 'SMA', 'SMK', 'UMUM'));",
+    ],
+    [
+      "akademik_rombel",
+      "fase",
+      "ALTER TABLE akademik_rombel ADD COLUMN fase TEXT CHECK (fase IS NULL OR fase IN ('Fondasi', 'A', 'B', 'C', 'D', 'E', 'F'));",
+    ],
+    [
+      "akademik_mapel",
+      "kode_mapel_dapodik",
+      "ALTER TABLE akademik_mapel ADD COLUMN kode_mapel_dapodik TEXT;",
+    ],
+    [
+      "akademik_mapel",
+      "urutan_cetak_rapor",
+      "ALTER TABLE akademik_mapel ADD COLUMN urutan_cetak_rapor INTEGER NOT NULL DEFAULT 0;",
+    ],
+    [
+      "nilai_penilaian",
+      "peran_kurikulum",
+      "ALTER TABLE nilai_penilaian ADD COLUMN peran_kurikulum TEXT CHECK (peran_kurikulum IS NULL OR peran_kurikulum IN ('sumatif_lm', 'sts', 'sas', 'lainnya'));",
+    ],
+    [
+      "jurnal_mengajar",
+      "tp_ids",
+      "ALTER TABLE jurnal_mengajar ADD COLUMN tp_ids TEXT;",
+    ],
+  ] as const) {
+    if (!(await hasColumn(client, table, column))) await client.execute(sql);
+  }
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS penilaian_config (
+      id_config TEXT PRIMARY KEY,
+      id_unit TEXT NOT NULL,
+      mode_hitung TEXT NOT NULL DEFAULT 'bobot_internal' CHECK (mode_hitung IN ('kurikulum_nasional', 'bobot_internal')),
+      kurikulum_mode_agregasi TEXT NOT NULL DEFAULT 'rata_murni' CHECK (kurikulum_mode_agregasi IN ('rata_murni', 'bobot_rasio')),
+      bobot_lm INTEGER NOT NULL DEFAULT 60 CHECK (bobot_lm >= 0 AND bobot_lm <= 100),
+      bobot_sts INTEGER NOT NULL DEFAULT 15 CHECK (bobot_sts >= 0 AND bobot_sts <= 100),
+      bobot_sas INTEGER NOT NULL DEFAULT 25 CHECK (bobot_sas >= 0 AND bobot_sas <= 100),
+      bobot_kehadiran INTEGER NOT NULL DEFAULT 0 CHECK (bobot_kehadiran >= 0 AND bobot_kehadiran <= 100),
+      sertakan_sts INTEGER NOT NULL DEFAULT 1 CHECK (sertakan_sts IN (0, 1)),
+      kktp_ambang INTEGER NOT NULL DEFAULT 75 CHECK (kktp_ambang >= 0 AND kktp_ambang <= 100),
+      kktp_interval_json TEXT NOT NULL,
+      maks_karakter_deskripsi INTEGER NOT NULL DEFAULT 300 CHECK (maks_karakter_deskripsi >= 150 AND maks_karakter_deskripsi <= 500),
+      tampil_fisik_sd INTEGER NOT NULL DEFAULT 0 CHECK (tampil_fisik_sd IN (0, 1)),
+      izinkan_siswa_lihat_rapor INTEGER NOT NULL DEFAULT 0 CHECK (izinkan_siswa_lihat_rapor IN (0, 1)),
+      tempat_terbit TEXT,
+      tanggal_rapor_sts TEXT,
+      tanggal_rapor_akhir TEXT,
+      nama_kepsek TEXT,
+      nip_kepsek TEXT,
+      tampil_qr_verifikasi INTEGER NOT NULL DEFAULT 1 CHECK (tampil_qr_verifikasi IN (0, 1)),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_penilaian_config_unit ON penilaian_config(id_unit);",
+  );
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS master_tp (
+      id_tp TEXT PRIMARY KEY,
+      id_tahun_ajaran TEXT NOT NULL,
+      semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+      id_unit TEXT,
+      fase TEXT CHECK (fase IS NULL OR fase IN ('Fondasi', 'A', 'B', 'C', 'D', 'E', 'F')),
+      tingkat INTEGER,
+      id_mapel TEXT NOT NULL,
+      kode_tp TEXT NOT NULL,
+      rumusan TEXT NOT NULL,
+      urutan INTEGER NOT NULL DEFAULT 0,
+      is_aktif INTEGER NOT NULL DEFAULT 1 CHECK (is_aktif IN (0, 1)),
+      created_by TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_master_tp_scope ON master_tp(id_tahun_ajaran, semester, id_mapel, is_aktif);",
+  );
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS nilai_penilaian_tp (
+      id_tautan TEXT PRIMARY KEY,
+      id_penilaian TEXT NOT NULL,
+      id_tp TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_nilai_penilaian_tp_penilaian ON nilai_penilaian_tp(id_penilaian);",
+  );
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_nilai_penilaian_tp_tp ON nilai_penilaian_tp(id_tp);",
+  );
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS nilai_formatif_tp (
+      id_formatif TEXT PRIMARY KEY,
+      id_tahun_ajaran TEXT NOT NULL,
+      semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+      id_rombel TEXT NOT NULL,
+      id_mapel TEXT NOT NULL,
+      id_tp TEXT NOT NULL,
+      id_siswa TEXT NOT NULL,
+      id_guru TEXT NOT NULL,
+      status TEXT CHECK (status IS NULL OR status IN ('tercapai', 'perlu_bimbingan')),
+      catatan TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_nilai_formatif_kelas ON nilai_formatif_tp(id_tahun_ajaran, semester, id_rombel, id_mapel);",
+  );
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_nilai_formatif_siswa ON nilai_formatif_tp(id_siswa, id_tp);",
+  );
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS nilai_deskripsi_mapel (
+      id_deskripsi TEXT PRIMARY KEY,
+      id_tahun_ajaran TEXT NOT NULL,
+      semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+      id_rombel TEXT NOT NULL,
+      id_mapel TEXT NOT NULL,
+      id_siswa TEXT NOT NULL,
+      deskripsi_tertinggi TEXT,
+      deskripsi_terendah TEXT,
+      is_manual_tertinggi INTEGER NOT NULL DEFAULT 0 CHECK (is_manual_tertinggi IN (0, 1)),
+      is_manual_terendah INTEGER NOT NULL DEFAULT 0 CHECK (is_manual_terendah IN (0, 1)),
+      status_verifikasi TEXT NOT NULL DEFAULT 'draft' CHECK (status_verifikasi IN ('draft', 'siap_verifikasi')),
+      updated_by TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_nilai_deskripsi_kelas ON nilai_deskripsi_mapel(id_tahun_ajaran, semester, id_rombel, id_mapel);",
+  );
+
+  await client.execute({
+    sql: `INSERT OR IGNORE INTO schema_migration (version, name, applied_at)
+          VALUES (?, 'penilaian-erapor-fase1', ?);`,
+    args: [PENILAIAN_ERAPOR_FASE1_MIGRATION_VERSION, now],
+  });
+
+  // ── v88: Komponen Rapor Lengkap, Konsolidasi Wali & Rapor Beku (Fase 2) ──
+  for (const [table, column, sql] of [
+    [
+      "uks_kunjungan",
+      "tinggi_cm",
+      "ALTER TABLE uks_kunjungan ADD COLUMN tinggi_cm REAL CHECK (tinggi_cm IS NULL OR (tinggi_cm >= 30 AND tinggi_cm <= 250));",
+    ],
+    [
+      "uks_kunjungan",
+      "berat_kg",
+      "ALTER TABLE uks_kunjungan ADD COLUMN berat_kg REAL CHECK (berat_kg IS NULL OR (berat_kg >= 5 AND berat_kg <= 250));",
+    ],
+  ] as const) {
+    if (!(await hasColumn(client, table, column))) await client.execute(sql);
+  }
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS kokurikuler_projek (
+      id_projek TEXT PRIMARY KEY,
+      id_tahun_ajaran TEXT NOT NULL,
+      semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+      id_unit TEXT,
+      id_rombel TEXT NOT NULL,
+      fase TEXT CHECK (fase IS NULL OR fase IN ('Fondasi', 'A', 'B', 'C', 'D', 'E', 'F')),
+      tema TEXT NOT NULL,
+      judul TEXT NOT NULL,
+      deskripsi TEXT,
+      id_koordinator TEXT,
+      sub_elemen_json TEXT NOT NULL,
+      urutan INTEGER NOT NULL DEFAULT 0,
+      is_aktif INTEGER NOT NULL DEFAULT 1 CHECK (is_aktif IN (0, 1)),
+      created_by TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_kokurikuler_projek_scope ON kokurikuler_projek(id_tahun_ajaran, semester, id_rombel, is_aktif);",
+  );
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS kokurikuler_nilai (
+      id_nilai_projek TEXT PRIMARY KEY,
+      id_projek TEXT NOT NULL,
+      id_siswa TEXT NOT NULL,
+      capaian_json TEXT NOT NULL,
+      catatan_proses TEXT,
+      updated_by TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_kokurikuler_nilai_projek ON kokurikuler_nilai(id_projek, id_siswa);",
+  );
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS ekskul_master (
+      id_ekskul TEXT PRIMARY KEY,
+      id_unit TEXT,
+      nama_ekskul TEXT NOT NULL,
+      id_pembina TEXT,
+      is_aktif INTEGER NOT NULL DEFAULT 1 CHECK (is_aktif IN (0, 1)),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_ekskul_master_unit ON ekskul_master(id_unit, is_aktif);",
+  );
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS ekskul_anggota_nilai (
+      id_anggota TEXT PRIMARY KEY,
+      id_tahun_ajaran TEXT NOT NULL,
+      semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+      id_ekskul TEXT NOT NULL,
+      id_rombel TEXT NOT NULL,
+      id_siswa TEXT NOT NULL,
+      predikat TEXT CHECK (predikat IS NULL OR predikat IN ('Sangat Baik', 'Baik', 'Cukup', 'Kurang')),
+      keterangan TEXT,
+      updated_by TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_ekskul_anggota_scope ON ekskul_anggota_nilai(id_tahun_ajaran, semester, id_rombel, id_ekskul);",
+  );
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS prestasi_siswa (
+      id_prestasi TEXT PRIMARY KEY,
+      id_tahun_ajaran TEXT NOT NULL,
+      semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+      id_rombel TEXT NOT NULL,
+      id_siswa TEXT NOT NULL,
+      kategori TEXT NOT NULL CHECK (kategori IN ('Akademik', 'Non-Akademik')),
+      tingkat TEXT NOT NULL CHECK (tingkat IN ('Sekolah', 'Kecamatan', 'Kabupaten/Kota', 'Provinsi', 'Nasional', 'Internasional')),
+      nama_prestasi TEXT NOT NULL,
+      penyelenggara TEXT,
+      tanggal TEXT,
+      keterangan TEXT,
+      updated_by TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_prestasi_siswa_scope ON prestasi_siswa(id_tahun_ajaran, semester, id_rombel, id_siswa);",
+  );
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS pkl_nilai_smk (
+      id_pkl TEXT PRIMARY KEY,
+      id_tahun_ajaran TEXT NOT NULL,
+      semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+      id_rombel TEXT NOT NULL,
+      id_siswa TEXT NOT NULL,
+      id_pembimbing TEXT,
+      mitra_dudi TEXT NOT NULL,
+      lokasi TEXT,
+      tanggal_mulai TEXT NOT NULL,
+      tanggal_selesai TEXT NOT NULL,
+      durasi_bulan REAL NOT NULL CHECK (durasi_bulan > 0),
+      nilai_angka REAL CHECK (nilai_angka IS NULL OR (nilai_angka >= 0 AND nilai_angka <= 100)),
+      predikat TEXT CHECK (predikat IS NULL OR predikat IN ('Sangat Baik', 'Baik', 'Cukup', 'Kurang')),
+      keterangan TEXT,
+      updated_by TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_pkl_nilai_scope ON pkl_nilai_smk(id_tahun_ajaran, semester, id_rombel, id_siswa);",
+  );
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS fisik_kesehatan_sd (
+      id_fisik TEXT PRIMARY KEY,
+      id_tahun_ajaran TEXT NOT NULL,
+      semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+      id_rombel TEXT NOT NULL,
+      id_siswa TEXT NOT NULL,
+      tinggi_cm REAL CHECK (tinggi_cm IS NULL OR (tinggi_cm >= 30 AND tinggi_cm <= 250)),
+      berat_kg REAL CHECK (berat_kg IS NULL OR (berat_kg >= 5 AND berat_kg <= 250)),
+      pendengaran TEXT,
+      penglihatan TEXT,
+      gigi TEXT,
+      catatan TEXT,
+      sumber_uks_at TEXT,
+      updated_by TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_fisik_sd_scope ON fisik_kesehatan_sd(id_tahun_ajaran, semester, id_rombel, id_siswa);",
+  );
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS catatan_wali_kelas (
+      id_catatan TEXT PRIMARY KEY,
+      id_tahun_ajaran TEXT NOT NULL,
+      semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+      id_rombel TEXT NOT NULL,
+      id_siswa TEXT NOT NULL,
+      catatan_wali TEXT,
+      tanggapan_ortu TEXT,
+      keputusan TEXT CHECK (keputusan IS NULL OR keputusan IN ('Naik Kelas', 'Tinggal Kelas', 'Lulus', 'Tidak Lulus')),
+      tujuan_kelas TEXT,
+      status_verifikasi TEXT NOT NULL DEFAULT 'draft' CHECK (status_verifikasi IN ('draft', 'terverifikasi_wali')),
+      updated_by TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_catatan_wali_scope ON catatan_wali_kelas(id_tahun_ajaran, semester, id_rombel, id_siswa);",
+  );
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS rapor_snapshot (
+      id_snapshot TEXT PRIMARY KEY,
+      id_tahun_ajaran TEXT NOT NULL,
+      semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+      id_rombel TEXT NOT NULL,
+      versi INTEGER NOT NULL CHECK (versi >= 1),
+      status TEXT NOT NULL CHECK (status IN ('Dibekukan', 'Dipublikasikan', 'Dibatalkan')),
+      payload_version INTEGER NOT NULL DEFAULT 1,
+      payload_json TEXT NOT NULL,
+      sha256_hash TEXT NOT NULL,
+      dibekukan_oleh TEXT NOT NULL,
+      dibekukan_at TEXT NOT NULL,
+      dipublikasikan_oleh TEXT,
+      dipublikasikan_at TEXT,
+      dibatalkan_oleh TEXT,
+      dibatalkan_at TEXT,
+      alasan_batal TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_rapor_snapshot_scope ON rapor_snapshot(id_tahun_ajaran, semester, id_rombel, versi);",
+  );
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS rapor_audit_log (
+      id_log TEXT PRIMARY KEY,
+      id_snapshot TEXT,
+      id_tahun_ajaran TEXT NOT NULL,
+      semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+      id_rombel TEXT NOT NULL,
+      versi INTEGER,
+      aksi TEXT NOT NULL CHECK (aksi IN ('freeze', 'unfreeze', 'publish', 'unpublish', 'update_erapor_mapper')),
+      aktor TEXT NOT NULL,
+      alasan TEXT,
+      waktu_wib TEXT NOT NULL
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_rapor_audit_scope ON rapor_audit_log(id_tahun_ajaran, semester, id_rombel, waktu_wib);",
+  );
+
+  await client.execute({
+    sql: `INSERT OR IGNORE INTO schema_migration (version, name, applied_at)
+          VALUES (?, 'penilaian-erapor-fase2', ?);`,
+    args: [PENILAIAN_ERAPOR_FASE2_MIGRATION_VERSION, now],
+  });
+
+  // ── v89: Jembatan e-Rapor 4 Jenjang, PDF, & WA Rapor (Fase 3) ─────────────
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS erapor_export_profile (
+      id_profile TEXT PRIMARY KEY,
+      kode_profile TEXT NOT NULL,
+      nama_profile TEXT NOT NULL,
+      jenjang TEXT NOT NULL CHECK (jenjang IN ('SD', 'SMP', 'SMA', 'SMK', 'UMUM')),
+      versi_template TEXT NOT NULL DEFAULT '2026',
+      config_json TEXT NOT NULL,
+      is_bawaan INTEGER NOT NULL DEFAULT 0,
+      is_aktif INTEGER NOT NULL DEFAULT 1,
+      updated_by TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  await client.execute(
+    "CREATE INDEX IF NOT EXISTS idx_erapor_profile_jenjang ON erapor_export_profile(jenjang, is_aktif);",
+  );
+  await client.execute({
+    sql: `INSERT OR IGNORE INTO schema_migration (version, name, applied_at)
+          VALUES (?, 'penilaian-erapor-fase3', ?);`,
+    args: [PENILAIAN_ERAPOR_FASE3_MIGRATION_VERSION, now],
   });
 
   // A2-19: pastikan role non-Superadmin tidak lagi memegang izin khusus

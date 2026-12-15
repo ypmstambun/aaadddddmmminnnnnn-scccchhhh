@@ -28,7 +28,12 @@ use super::{
     // Pegawai keluar (v70): status Nonaktif tetap bila `id_keluar` terisi.
     hr_keluar,
     // Jenis penilaian: bobot dan jenis bawaan dicek dengan aturan lokal.
+    intrakurikuler,
+    kokurikuler,
+    master_tp,
     nilai_akhir,
+    non_intrakurikuler,
+    rapor_beku,
     // Payload tutup buku dicek dengan aturan yang sama dengan lokal.
     tutup_buku,
     models::{CommandError, OperatorUser},
@@ -711,6 +716,8 @@ pub const SUPERADMIN_ONLY_PERMISSIONS: &[&str] = &[
     "payroll.config.manage",
     "database_backup.export",
     "database_backup.restore",
+    "grades.unfreeze",
+    "grades.erapor_mapper",
 ];
 
 pub const ADMIN_DEFAULT_EXCLUDED_PERMISSIONS: &[&str] = &[
@@ -721,6 +728,8 @@ pub const ADMIN_DEFAULT_EXCLUDED_PERMISSIONS: &[&str] = &[
     "payroll.config.manage",
     "database_backup.export",
     "database_backup.restore",
+    "grades.unfreeze",
+    "grades.erapor_mapper",
     "diagnostics.view",
     // SENSITIVE_MUTATION_PERMISSIONS
     "history.edit",
@@ -746,6 +755,8 @@ pub const ADMIN_DEFAULT_EXCLUDED_PERMISSIONS: &[&str] = &[
     "grades.manage_all",
     "grades.delete",
     "grades.configure",
+    "grades.freeze",
+    "grades.publish",
     "students.reset_wali_password",
     "content.delete",
     "inventory.adjust",
@@ -1297,6 +1308,78 @@ const SNAPSHOT_SOURCES: &[SnapshotSource] = &[
         payload_key: "nilaiSiswa",
         table: "nilai_siswa",
         sql: "SELECT * FROM nilai_siswa ORDER BY id_penilaian, id_siswa\n-- sengaja-utuh: skor yang hilang dari snapshot tidak bisa dibedakan dari skor yang memang belum diisi, dan gurunya akan menilai ulang seluruh kelas.\n;",
+    },
+    // ── v87: Fondasi Penilaian & e-Rapor Multi-Jenjang (Fase 1) ──
+    SnapshotSource {
+        payload_key: "penilaianConfig",
+        table: "penilaian_config",
+        sql: "SELECT * FROM penilaian_config ORDER BY id_unit\n-- batas: satu baris konfigurasi penilaian per unit pendidikan\n;",
+    },
+    SnapshotSource {
+        payload_key: "masterTp",
+        table: "master_tp",
+        sql: "SELECT * FROM master_tp ORDER BY id_tahun_ajaran, semester, id_mapel, urutan, kode_tp\n-- sengaja-utuh: master tujuan pembelajaran dipakai lintas mapel dan rombel\n;",
+    },
+    SnapshotSource {
+        payload_key: "nilaiPenilaianTp",
+        table: "nilai_penilaian_tp",
+        sql: "SELECT * FROM nilai_penilaian_tp ORDER BY id_penilaian, id_tp\n-- sengaja-utuh: tautan penilaian ke TP harus utuh di setiap perangkat\n;",
+    },
+    SnapshotSource {
+        payload_key: "nilaiFormatifTp",
+        table: "nilai_formatif_tp",
+        sql: "SELECT * FROM nilai_formatif_tp ORDER BY id_tahun_ajaran, semester, id_rombel, id_mapel, id_siswa\n-- sengaja-utuh: catatan formatif TP siswa harus utuh\n;",
+    },
+    SnapshotSource {
+        payload_key: "nilaiDeskripsiMapel",
+        table: "nilai_deskripsi_mapel",
+        sql: "SELECT * FROM nilai_deskripsi_mapel ORDER BY id_tahun_ajaran, semester, id_rombel, id_mapel, id_siswa\n-- sengaja-utuh: override deskripsi capaian rapor tidak boleh terpotong\n;",
+    },
+    // ── v88: Komponen Rapor Lengkap, Konsolidasi Wali & Rapor Beku (Fase 2) ──
+    SnapshotSource {
+        payload_key: "kokurikulerProjek",
+        table: "kokurikuler_projek",
+        sql: "SELECT * FROM kokurikuler_projek ORDER BY id_tahun_ajaran, semester, id_rombel, urutan\n-- sengaja-utuh: daftar projek kokurikuler per rombel harus utuh\n;",
+    },
+    SnapshotSource {
+        payload_key: "kokurikulerNilai",
+        table: "kokurikuler_nilai",
+        sql: "SELECT * FROM kokurikuler_nilai ORDER BY id_projek, id_siswa\n-- sengaja-utuh: capaian kokurikuler siswa tidak boleh terpotong\n;",
+    },
+    SnapshotSource {
+        payload_key: "ekskulMaster",
+        table: "ekskul_master",
+        sql: "SELECT * FROM ekskul_master ORDER BY nama_ekskul\n-- batas: daftar master ekstrakurikuler sekolah\n;",
+    },
+    SnapshotSource {
+        payload_key: "ekskulAnggotaNilai",
+        table: "ekskul_anggota_nilai",
+        sql: "SELECT * FROM ekskul_anggota_nilai ORDER BY id_tahun_ajaran, semester, id_rombel, id_ekskul, id_siswa\n-- sengaja-utuh: keanggotaan dan predikat ekstrakurikuler siswa\n;",
+    },
+    SnapshotSource {
+        payload_key: "prestasiSiswa",
+        table: "prestasi_siswa",
+        sql: "SELECT * FROM prestasi_siswa ORDER BY id_tahun_ajaran, semester, id_rombel, id_siswa\n-- sengaja-utuh: catatan prestasi siswa untuk rapor\n;",
+    },
+    SnapshotSource {
+        payload_key: "pklNilaiSmk",
+        table: "pkl_nilai_smk",
+        sql: "SELECT * FROM pkl_nilai_smk ORDER BY id_tahun_ajaran, semester, id_rombel, id_siswa\n-- sengaja-utuh: data PKL siswa SMK untuk rapor\n;",
+    },
+    SnapshotSource {
+        payload_key: "fisikKesehatanSd",
+        table: "fisik_kesehatan_sd",
+        sql: "SELECT * FROM fisik_kesehatan_sd ORDER BY id_tahun_ajaran, semester, id_rombel, id_siswa\n-- sengaja-utuh: data pertumbuhan fisik dan kesehatan siswa SD\n;",
+    },
+    SnapshotSource {
+        payload_key: "catatanWaliKelas",
+        table: "catatan_wali_kelas",
+        sql: "SELECT * FROM catatan_wali_kelas ORDER BY id_tahun_ajaran, semester, id_rombel, id_siswa\n-- sengaja-utuh: catatan wali kelas dan keputusan kenaikan kelas\n;",
+    },
+    SnapshotSource {
+        payload_key: "eraporExportProfiles",
+        table: "erapor_export_profile",
+        sql: "SELECT * FROM erapor_export_profile ORDER BY jenjang, kode_profile\n-- sengaja-utuh: profil mapper ekspor e-Rapor per jenjang\n;",
     },
     // ── v35: Inventaris ──
     SnapshotSource {
@@ -2101,7 +2184,7 @@ impl TursoClient {
         let Some(existing) = existing else {
             return Ok(());
         };
-        if existing.contains("'tutup_buku'") {
+        if existing.contains("'rapor'") {
             return Ok(());
         }
 
@@ -2141,7 +2224,7 @@ impl TursoClient {
                 r#"CREATE TABLE notifikasi_wa__rebuild (
                     id_notifikasi TEXT PRIMARY KEY,
                     dedupe_key TEXT NOT NULL,
-                    jenis TEXT NOT NULL CHECK (jenis IN ('scan_masuk', 'scan_pulang', 'bolos', 'ambang_alfa', 'koreksi_admin', 'import_manual', 'uks', 'tagihan', 'tutup_buku')),
+                    jenis TEXT NOT NULL CHECK (jenis IN ('scan_masuk', 'scan_pulang', 'bolos', 'ambang_alfa', 'koreksi_admin', 'import_manual', 'uks', 'tagihan', 'tutup_buku', 'rapor')),
                     id_siswa TEXT,
                     tujuan_nomor TEXT NOT NULL,
                     isi_pesan TEXT NOT NULL,
@@ -3331,6 +3414,8 @@ impl TursoClient {
                     catatan TEXT,
                     dicatat_oleh TEXT NOT NULL,
                     ditutup_oleh TEXT,
+                    tinggi_cm REAL CHECK (tinggi_cm IS NULL OR (tinggi_cm >= 30 AND tinggi_cm <= 250)),
+                    berat_kg REAL CHECK (berat_kg IS NULL OR (berat_kg >= 5 AND berat_kg <= 250)),
                     created_at TEXT NOT NULL DEFAULT (datetime('now')),
                     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
                 );"#,
@@ -3620,6 +3705,14 @@ impl TursoClient {
                 ('grades.manage_all', 'Kelola Nilai untuk Semua Guru', 'Akademik', 'Mengisi nilai mapel dan rombel mana pun. Tanpanya hanya yang ditugaskan.', 1, 804),
                 ('grades.delete', 'Hapus Penilaian Beserta Nilainya', 'Akademik', 'Menghapus penilaian beserta seluruh nilai siswa di dalamnya.', 1, 802),
                 ('grades.configure', 'Atur Jenis & Bobot Nilai', 'Akademik', 'Mengatur jenis penilaian, bobot nilai akhir, bobot kehadiran, dan Hari Sekolah per unit.', 1, 803),
+                ('grades.homeroom', 'Kelola Rekap Wali Kelas', 'Akademik', 'Melihat dan mengelola rekap rapor rombel yang diampu sebagai wali kelas.', 1, 805),
+                ('grades.cocurricular', 'Kelola Nilai Kokurikuler / Projek', 'Akademik', 'Mengelola projek dan capaian kokurikuler (P5) siswa.', 1, 806),
+                ('grades.extracurricular', 'Kelola Nilai Ekstrakurikuler & Prestasi', 'Akademik', 'Mengelola anggota, predikat ekstrakurikuler, dan prestasi siswa.', 1, 807),
+                ('grades.pkl', 'Kelola Nilai PKL (SMK)', 'Akademik', 'Mengelola data dan nilai Praktik Kerja Lapangan (PKL) siswa SMK.', 1, 808),
+                ('grades.freeze', 'Bekukan Rapor Semester', 'Akademik', 'Membekukan rapor rombel menjadi arsip Rapor Beku di server pusat.', 1, 809),
+                ('grades.publish', 'Publikasikan Rapor ke Portal', 'Akademik', 'Memublikasikan Rapor Beku ke Portal Wali/Siswa.', 1, 810),
+                ('grades.unfreeze', 'Buka Kunci Rapor Beku', 'Akademik', 'Khusus Superadmin: membuka kunci Rapor Beku dengan alasan tercatat di audit log.', 1, 811),
+                ('grades.erapor_mapper', 'Atur Profil Mapper Ekspor e-Rapor', 'Akademik', 'Khusus Superadmin: memperbarui profil JSON mapper ekspor e-Rapor.', 1, 812),
                 ('content.view', 'Lihat Konten & Berita CMS', 'Situs Publik', 'Melihat daftar berita dan konten situs publik.', 1, 900),
                 ('content.manage', 'Kelola Konten & Berita CMS', 'Situs Publik', 'Membuat atau mengedit berita dan konten situs publik.', 1, 901),
                 ('content.delete', 'Hapus Konten & Berita CMS', 'Situs Publik', 'Menghapus berita atau artikel dari CMS situs publik.', 1, 902),
@@ -4030,6 +4123,7 @@ impl TursoClient {
                     keterangan TEXT,
                     urutan INTEGER NOT NULL DEFAULT 0,
                     status_aktif INTEGER NOT NULL DEFAULT 1 CHECK (status_aktif IN (0, 1)),
+                    jenjang TEXT CHECK (jenjang IS NULL OR jenjang IN ('PAUD', 'SD', 'SMP', 'SMA', 'SMK', 'UMUM')),
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );"#,
@@ -4057,7 +4151,8 @@ impl TursoClient {
                     kapasitas INTEGER NOT NULL DEFAULT 36,
                     ruang_kelas TEXT,
                     is_aktif INTEGER NOT NULL DEFAULT 1 CHECK (is_aktif IN (0, 1)),
-                    id_unit TEXT
+                    id_unit TEXT,
+                    fase TEXT CHECK (fase IS NULL OR fase IN ('Fondasi', 'A', 'B', 'C', 'D', 'E', 'F'))
                 );"#,
                 vec![],
             ),
@@ -4071,7 +4166,9 @@ impl TursoClient {
                     beban_jam INTEGER NOT NULL DEFAULT 2 CHECK (beban_jam > 0),
                     kkm INTEGER NOT NULL DEFAULT 75,
                     is_aktif INTEGER NOT NULL DEFAULT 1 CHECK (is_aktif IN (0, 1)),
-                    id_unit TEXT
+                    id_unit TEXT,
+                    kode_mapel_dapodik TEXT,
+                    urutan_cetak_rapor INTEGER NOT NULL DEFAULT 0
                 );"#,
                 vec![],
             ),
@@ -4164,6 +4261,7 @@ impl TursoClient {
                     paraf_nama TEXT,
                     paraf_operator TEXT,
                     paraf_at TEXT,
+                    tp_ids TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );"#,
@@ -4233,7 +4331,7 @@ impl TursoClient {
                 r#"CREATE TABLE IF NOT EXISTS notifikasi_wa (
                     id_notifikasi TEXT PRIMARY KEY,
                     dedupe_key TEXT NOT NULL,
-                    jenis TEXT NOT NULL CHECK (jenis IN ('scan_masuk', 'scan_pulang', 'bolos', 'ambang_alfa', 'koreksi_admin', 'import_manual', 'uks', 'tagihan', 'tutup_buku')),
+                    jenis TEXT NOT NULL CHECK (jenis IN ('scan_masuk', 'scan_pulang', 'bolos', 'ambang_alfa', 'koreksi_admin', 'import_manual', 'uks', 'tagihan', 'tutup_buku', 'rapor')),
                     id_siswa TEXT,
                     tujuan_nomor TEXT NOT NULL,
                     isi_pesan TEXT NOT NULL,
@@ -4266,6 +4364,7 @@ impl TursoClient {
                     uks_enabled INTEGER NOT NULL DEFAULT 0,
                     tagihan_enabled INTEGER NOT NULL DEFAULT 0,
                     tutup_buku_enabled INTEGER NOT NULL DEFAULT 0,
+                    rapor_enabled INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );"#,
@@ -4546,6 +4645,7 @@ impl TursoClient {
                     kkm INTEGER NOT NULL DEFAULT 75,
                     nilai_maks INTEGER NOT NULL DEFAULT 100,
                     catatan TEXT,
+                    peran_kurikulum TEXT CHECK (peran_kurikulum IS NULL OR peran_kurikulum IN ('sumatif_lm', 'sts', 'sas', 'lainnya')),
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );"#,
@@ -4570,6 +4670,312 @@ impl TursoClient {
             Statement::new("CREATE INDEX IF NOT EXISTS idx_nilai_penilaian_kelas ON nilai_penilaian(id_tahun_ajaran, semester, id_rombel, id_mapel);", vec![]),
             Statement::new("CREATE INDEX IF NOT EXISTS idx_nilai_siswa_penilaian ON nilai_siswa(id_penilaian);", vec![]),
             Statement::new("CREATE INDEX IF NOT EXISTS idx_nilai_siswa_siswa ON nilai_siswa(id_siswa, created_at);", vec![]),
+            // ── v87: Fondasi Penilaian & e-Rapor Multi-Jenjang (Fase 1) ──
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS penilaian_config (
+                    id_config TEXT PRIMARY KEY,
+                    id_unit TEXT NOT NULL,
+                    mode_hitung TEXT NOT NULL DEFAULT 'bobot_internal' CHECK (mode_hitung IN ('kurikulum_nasional', 'bobot_internal')),
+                    kurikulum_mode_agregasi TEXT NOT NULL DEFAULT 'rata_murni' CHECK (kurikulum_mode_agregasi IN ('rata_murni', 'bobot_rasio')),
+                    bobot_lm INTEGER NOT NULL DEFAULT 60 CHECK (bobot_lm >= 0 AND bobot_lm <= 100),
+                    bobot_sts INTEGER NOT NULL DEFAULT 15 CHECK (bobot_sts >= 0 AND bobot_sts <= 100),
+                    bobot_sas INTEGER NOT NULL DEFAULT 25 CHECK (bobot_sas >= 0 AND bobot_sas <= 100),
+                    bobot_kehadiran INTEGER NOT NULL DEFAULT 0 CHECK (bobot_kehadiran >= 0 AND bobot_kehadiran <= 100),
+                    sertakan_sts INTEGER NOT NULL DEFAULT 1 CHECK (sertakan_sts IN (0, 1)),
+                    kktp_ambang INTEGER NOT NULL DEFAULT 75 CHECK (kktp_ambang >= 0 AND kktp_ambang <= 100),
+                    kktp_interval_json TEXT NOT NULL,
+                    maks_karakter_deskripsi INTEGER NOT NULL DEFAULT 300 CHECK (maks_karakter_deskripsi >= 150 AND maks_karakter_deskripsi <= 500),
+                    tampil_fisik_sd INTEGER NOT NULL DEFAULT 0 CHECK (tampil_fisik_sd IN (0, 1)),
+                    izinkan_siswa_lihat_rapor INTEGER NOT NULL DEFAULT 0 CHECK (izinkan_siswa_lihat_rapor IN (0, 1)),
+                    tempat_terbit TEXT,
+                    tanggal_rapor_sts TEXT,
+                    tanggal_rapor_akhir TEXT,
+                    nama_kepsek TEXT,
+                    nip_kepsek TEXT,
+                    tampil_qr_verifikasi INTEGER NOT NULL DEFAULT 1 CHECK (tampil_qr_verifikasi IN (0, 1)),
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_penilaian_config_unit ON penilaian_config(id_unit);", vec![]),
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS master_tp (
+                    id_tp TEXT PRIMARY KEY,
+                    id_tahun_ajaran TEXT NOT NULL,
+                    semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+                    id_unit TEXT,
+                    fase TEXT CHECK (fase IS NULL OR fase IN ('Fondasi', 'A', 'B', 'C', 'D', 'E', 'F')),
+                    tingkat INTEGER,
+                    id_mapel TEXT NOT NULL,
+                    kode_tp TEXT NOT NULL,
+                    rumusan TEXT NOT NULL,
+                    urutan INTEGER NOT NULL DEFAULT 0,
+                    is_aktif INTEGER NOT NULL DEFAULT 1 CHECK (is_aktif IN (0, 1)),
+                    created_by TEXT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_master_tp_scope ON master_tp(id_tahun_ajaran, semester, id_mapel, is_aktif);", vec![]),
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS nilai_penilaian_tp (
+                    id_tautan TEXT PRIMARY KEY,
+                    id_penilaian TEXT NOT NULL,
+                    id_tp TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_nilai_penilaian_tp_penilaian ON nilai_penilaian_tp(id_penilaian);", vec![]),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_nilai_penilaian_tp_tp ON nilai_penilaian_tp(id_tp);", vec![]),
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS nilai_formatif_tp (
+                    id_formatif TEXT PRIMARY KEY,
+                    id_tahun_ajaran TEXT NOT NULL,
+                    semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+                    id_rombel TEXT NOT NULL,
+                    id_mapel TEXT NOT NULL,
+                    id_tp TEXT NOT NULL,
+                    id_siswa TEXT NOT NULL,
+                    id_guru TEXT NOT NULL,
+                    status TEXT CHECK (status IS NULL OR status IN ('tercapai', 'perlu_bimbingan')),
+                    catatan TEXT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_nilai_formatif_kelas ON nilai_formatif_tp(id_tahun_ajaran, semester, id_rombel, id_mapel);", vec![]),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_nilai_formatif_siswa ON nilai_formatif_tp(id_siswa, id_tp);", vec![]),
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS nilai_deskripsi_mapel (
+                    id_deskripsi TEXT PRIMARY KEY,
+                    id_tahun_ajaran TEXT NOT NULL,
+                    semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+                    id_rombel TEXT NOT NULL,
+                    id_mapel TEXT NOT NULL,
+                    id_siswa TEXT NOT NULL,
+                    deskripsi_tertinggi TEXT,
+                    deskripsi_terendah TEXT,
+                    is_manual_tertinggi INTEGER NOT NULL DEFAULT 0 CHECK (is_manual_tertinggi IN (0, 1)),
+                    is_manual_terendah INTEGER NOT NULL DEFAULT 0 CHECK (is_manual_terendah IN (0, 1)),
+                    status_verifikasi TEXT NOT NULL DEFAULT 'draft' CHECK (status_verifikasi IN ('draft', 'siap_verifikasi')),
+                    updated_by TEXT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_nilai_deskripsi_kelas ON nilai_deskripsi_mapel(id_tahun_ajaran, semester, id_rombel, id_mapel);", vec![]),
+            // ── v88: Komponen Rapor Lengkap, Konsolidasi Wali & Rapor Beku (Fase 2) ──
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS kokurikuler_projek (
+                    id_projek TEXT PRIMARY KEY,
+                    id_tahun_ajaran TEXT NOT NULL,
+                    semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+                    id_unit TEXT,
+                    id_rombel TEXT NOT NULL,
+                    fase TEXT CHECK (fase IS NULL OR fase IN ('Fondasi', 'A', 'B', 'C', 'D', 'E', 'F')),
+                    tema TEXT NOT NULL,
+                    judul TEXT NOT NULL,
+                    deskripsi TEXT,
+                    id_koordinator TEXT,
+                    sub_elemen_json TEXT NOT NULL,
+                    urutan INTEGER NOT NULL DEFAULT 0,
+                    is_aktif INTEGER NOT NULL DEFAULT 1 CHECK (is_aktif IN (0, 1)),
+                    created_by TEXT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_kokurikuler_projek_scope ON kokurikuler_projek(id_tahun_ajaran, semester, id_rombel, is_aktif);", vec![]),
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS kokurikuler_nilai (
+                    id_nilai_projek TEXT PRIMARY KEY,
+                    id_projek TEXT NOT NULL,
+                    id_siswa TEXT NOT NULL,
+                    capaian_json TEXT NOT NULL,
+                    catatan_proses TEXT,
+                    updated_by TEXT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_kokurikuler_nilai_projek ON kokurikuler_nilai(id_projek, id_siswa);", vec![]),
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS ekskul_master (
+                    id_ekskul TEXT PRIMARY KEY,
+                    id_unit TEXT,
+                    nama_ekskul TEXT NOT NULL,
+                    id_pembina TEXT,
+                    is_aktif INTEGER NOT NULL DEFAULT 1 CHECK (is_aktif IN (0, 1)),
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_ekskul_master_unit ON ekskul_master(id_unit, is_aktif);", vec![]),
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS ekskul_anggota_nilai (
+                    id_anggota TEXT PRIMARY KEY,
+                    id_tahun_ajaran TEXT NOT NULL,
+                    semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+                    id_ekskul TEXT NOT NULL,
+                    id_rombel TEXT NOT NULL,
+                    id_siswa TEXT NOT NULL,
+                    predikat TEXT CHECK (predikat IS NULL OR predikat IN ('Sangat Baik', 'Baik', 'Cukup', 'Kurang')),
+                    keterangan TEXT,
+                    updated_by TEXT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_ekskul_anggota_scope ON ekskul_anggota_nilai(id_tahun_ajaran, semester, id_rombel, id_ekskul);", vec![]),
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS prestasi_siswa (
+                    id_prestasi TEXT PRIMARY KEY,
+                    id_tahun_ajaran TEXT NOT NULL,
+                    semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+                    id_rombel TEXT NOT NULL,
+                    id_siswa TEXT NOT NULL,
+                    kategori TEXT NOT NULL CHECK (kategori IN ('Akademik', 'Non-Akademik')),
+                    tingkat TEXT NOT NULL CHECK (tingkat IN ('Sekolah', 'Kecamatan', 'Kabupaten/Kota', 'Provinsi', 'Nasional', 'Internasional')),
+                    nama_prestasi TEXT NOT NULL,
+                    penyelenggara TEXT,
+                    tanggal TEXT,
+                    keterangan TEXT,
+                    updated_by TEXT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_prestasi_siswa_scope ON prestasi_siswa(id_tahun_ajaran, semester, id_rombel, id_siswa);", vec![]),
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS pkl_nilai_smk (
+                    id_pkl TEXT PRIMARY KEY,
+                    id_tahun_ajaran TEXT NOT NULL,
+                    semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+                    id_rombel TEXT NOT NULL,
+                    id_siswa TEXT NOT NULL,
+                    id_pembimbing TEXT,
+                    mitra_dudi TEXT NOT NULL,
+                    lokasi TEXT,
+                    tanggal_mulai TEXT NOT NULL,
+                    tanggal_selesai TEXT NOT NULL,
+                    durasi_bulan REAL NOT NULL CHECK (durasi_bulan > 0),
+                    nilai_angka REAL CHECK (nilai_angka IS NULL OR (nilai_angka >= 0 AND nilai_angka <= 100)),
+                    predikat TEXT CHECK (predikat IS NULL OR predikat IN ('Sangat Baik', 'Baik', 'Cukup', 'Kurang')),
+                    keterangan TEXT,
+                    updated_by TEXT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_pkl_nilai_scope ON pkl_nilai_smk(id_tahun_ajaran, semester, id_rombel, id_siswa);", vec![]),
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS fisik_kesehatan_sd (
+                    id_fisik TEXT PRIMARY KEY,
+                    id_tahun_ajaran TEXT NOT NULL,
+                    semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+                    id_rombel TEXT NOT NULL,
+                    id_siswa TEXT NOT NULL,
+                    tinggi_cm REAL CHECK (tinggi_cm IS NULL OR (tinggi_cm >= 30 AND tinggi_cm <= 250)),
+                    berat_kg REAL CHECK (berat_kg IS NULL OR (berat_kg >= 5 AND berat_kg <= 250)),
+                    pendengaran TEXT,
+                    penglihatan TEXT,
+                    gigi TEXT,
+                    catatan TEXT,
+                    sumber_uks_at TEXT,
+                    updated_by TEXT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_fisik_sd_scope ON fisik_kesehatan_sd(id_tahun_ajaran, semester, id_rombel, id_siswa);", vec![]),
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS catatan_wali_kelas (
+                    id_catatan TEXT PRIMARY KEY,
+                    id_tahun_ajaran TEXT NOT NULL,
+                    semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+                    id_rombel TEXT NOT NULL,
+                    id_siswa TEXT NOT NULL,
+                    catatan_wali TEXT,
+                    tanggapan_ortu TEXT,
+                    keputusan TEXT CHECK (keputusan IS NULL OR keputusan IN ('Naik Kelas', 'Tinggal Kelas', 'Lulus', 'Tidak Lulus')),
+                    tujuan_kelas TEXT,
+                    status_verifikasi TEXT NOT NULL DEFAULT 'draft' CHECK (status_verifikasi IN ('draft', 'terverifikasi_wali')),
+                    updated_by TEXT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_catatan_wali_scope ON catatan_wali_kelas(id_tahun_ajaran, semester, id_rombel, id_siswa);", vec![]),
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS rapor_snapshot (
+                    id_snapshot TEXT PRIMARY KEY,
+                    id_tahun_ajaran TEXT NOT NULL,
+                    semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+                    id_rombel TEXT NOT NULL,
+                    versi INTEGER NOT NULL CHECK (versi >= 1),
+                    status TEXT NOT NULL CHECK (status IN ('Dibekukan', 'Dipublikasikan', 'Dibatalkan')),
+                    payload_version INTEGER NOT NULL DEFAULT 1,
+                    payload_json TEXT NOT NULL,
+                    sha256_hash TEXT NOT NULL,
+                    dibekukan_oleh TEXT NOT NULL,
+                    dibekukan_at TEXT NOT NULL,
+                    dipublikasikan_oleh TEXT,
+                    dipublikasikan_at TEXT,
+                    dibatalkan_oleh TEXT,
+                    dibatalkan_at TEXT,
+                    alasan_batal TEXT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_rapor_snapshot_scope ON rapor_snapshot(id_tahun_ajaran, semester, id_rombel, versi);", vec![]),
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS rapor_audit_log (
+                    id_log TEXT PRIMARY KEY,
+                    id_snapshot TEXT,
+                    id_tahun_ajaran TEXT NOT NULL,
+                    semester TEXT NOT NULL CHECK (semester IN ('Ganjil', 'Genap')),
+                    id_rombel TEXT NOT NULL,
+                    versi INTEGER,
+                    aksi TEXT NOT NULL CHECK (aksi IN ('freeze', 'unfreeze', 'publish', 'unpublish', 'update_erapor_mapper')),
+                    aktor TEXT NOT NULL,
+                    alasan TEXT,
+                    waktu_wib TEXT NOT NULL
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_rapor_audit_scope ON rapor_audit_log(id_tahun_ajaran, semester, id_rombel, waktu_wib);", vec![]),
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS erapor_export_profile (
+                    id_profile TEXT PRIMARY KEY,
+                    kode_profile TEXT NOT NULL,
+                    nama_profile TEXT NOT NULL,
+                    jenjang TEXT NOT NULL CHECK (jenjang IN ('SD', 'SMP', 'SMA', 'SMK', 'UMUM')),
+                    versi_template TEXT NOT NULL DEFAULT '2026',
+                    config_json TEXT NOT NULL,
+                    is_bawaan INTEGER NOT NULL DEFAULT 0,
+                    is_aktif INTEGER NOT NULL DEFAULT 1,
+                    updated_by TEXT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_erapor_profile_jenjang ON erapor_export_profile(jenjang, is_aktif);", vec![]),
             // ── v31: CMS Landing Page (Berita & Konten Publik) ──
             Statement::new(
                 r#"CREATE TABLE IF NOT EXISTS berita (
@@ -5508,6 +5914,7 @@ impl TursoClient {
                     tipe TEXT NOT NULL CHECK (tipe IN ('pg', 'isian_angka', 'isian_singkat', 'uraian')),
                     pertanyaan_teks TEXT NOT NULL,
                     id_gambar_soal TEXT,
+                    id_video_soal TEXT,
                     opsi_json TEXT,
                     kunci_json TEXT,
                     pembahasan_teks TEXT,
@@ -5523,6 +5930,30 @@ impl TursoClient {
             Statement::new("CREATE INDEX IF NOT EXISTS idx_ujian_paket_guru_mapel ON ujian_paket(id_guru, id_mapel, is_arsip);", vec![]),
             Statement::new("CREATE INDEX IF NOT EXISTS idx_ujian_paket_updated ON ujian_paket(id_guru, updated_at);", vec![]),
             Statement::new("CREATE INDEX IF NOT EXISTS idx_ujian_butir_paket_urutan ON ujian_butir(id_paket, urutan);", vec![]),
+            // ── v86: Lampiran video soal berpotongan (cloud-only) ──
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS ujian_video (
+                    id_video TEXT PRIMARY KEY,
+                    mime_type TEXT NOT NULL CHECK (mime_type IN ('video/mp4', 'video/webm')),
+                    ukuran_byte INTEGER NOT NULL CHECK (ukuran_byte > 0 AND ukuran_byte <= 10485760),
+                    jumlah_potongan INTEGER NOT NULL CHECK (jumlah_potongan >= 1 AND jumlah_potongan <= 16),
+                    status TEXT NOT NULL DEFAULT 'unggah' CHECK (status IN ('unggah', 'siap')),
+                    diunggah_oleh TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );"#,
+                vec![],
+            ),
+            Statement::new(
+                r#"CREATE TABLE IF NOT EXISTS ujian_video_chunk (
+                    id_video TEXT NOT NULL,
+                    indeks INTEGER NOT NULL CHECK (indeks >= 0 AND indeks < 16),
+                    ukuran_byte INTEGER NOT NULL CHECK (ukuran_byte > 0 AND ukuran_byte <= 1048576),
+                    data_blob BLOB NOT NULL,
+                    PRIMARY KEY (id_video, indeks)
+                );"#,
+                vec![],
+            ),
+            Statement::new("CREATE INDEX IF NOT EXISTS idx_ujian_video_pengunggah ON ujian_video(diunggah_oleh, status, created_at);", vec![]),
             // ── v83: Jadwal ujian, peserta ujian, dan jawaban per butir (cloud-only) ──
             Statement::new(
                 r#"CREATE TABLE IF NOT EXISTS ujian_jadwal (
@@ -5960,6 +6391,7 @@ impl TursoClient {
             ("app_wa_config", "uks_enabled", "ALTER TABLE app_wa_config ADD COLUMN uks_enabled INTEGER NOT NULL DEFAULT 0;"),
             ("app_wa_config", "tagihan_enabled", "ALTER TABLE app_wa_config ADD COLUMN tagihan_enabled INTEGER NOT NULL DEFAULT 0;"),
             ("app_wa_config", "tutup_buku_enabled", "ALTER TABLE app_wa_config ADD COLUMN tutup_buku_enabled INTEGER NOT NULL DEFAULT 0;"),
+            ("app_wa_config", "rapor_enabled", "ALTER TABLE app_wa_config ADD COLUMN rapor_enabled INTEGER NOT NULL DEFAULT 0;"),
             // Vonis verifikasi wajah pada foto bukti (v38).
             ("absensi_foto", "wajah_vonis", "ALTER TABLE absensi_foto ADD COLUMN wajah_vonis TEXT;"),
             ("absensi_foto", "wajah_skor", "ALTER TABLE absensi_foto ADD COLUMN wajah_skor REAL;"),
@@ -6014,6 +6446,8 @@ impl TursoClient {
             ("perangkat_terdaftar", "status_persetujuan", "ALTER TABLE perangkat_terdaftar ADD COLUMN status_persetujuan TEXT NOT NULL DEFAULT 'disetujui';"),
             ("perangkat_terdaftar", "disetujui_pada", "ALTER TABLE perangkat_terdaftar ADD COLUMN disetujui_pada TEXT;"),
             ("perangkat_terdaftar", "disetujui_oleh", "ALTER TABLE perangkat_terdaftar ADD COLUMN disetujui_oleh TEXT;"),
+            // Lampiran video soal (v86, cloud-only).
+            ("ujian_butir", "id_video_soal", "ALTER TABLE ujian_butir ADD COLUMN id_video_soal TEXT;"),
         ] {
             self.ensure_column(table, column, sql).await?;
         }
@@ -6127,6 +6561,51 @@ impl TursoClient {
             "ALTER TABLE akademik_rombel ADD COLUMN id_unit TEXT;",
         )
         .await?;
+        // v87: Fondasi Penilaian & e-Rapor Multi-Jenjang (6 kolom baru di 5 tabel, SETELAH rebuild_without_unique).
+        for (table, column, sql) in [
+            (
+                "akademik_unit",
+                "jenjang",
+                "ALTER TABLE akademik_unit ADD COLUMN jenjang TEXT CHECK (jenjang IS NULL OR jenjang IN ('PAUD', 'SD', 'SMP', 'SMA', 'SMK', 'UMUM'));",
+            ),
+            (
+                "akademik_rombel",
+                "fase",
+                "ALTER TABLE akademik_rombel ADD COLUMN fase TEXT CHECK (fase IS NULL OR fase IN ('Fondasi', 'A', 'B', 'C', 'D', 'E', 'F'));",
+            ),
+            (
+                "akademik_mapel",
+                "kode_mapel_dapodik",
+                "ALTER TABLE akademik_mapel ADD COLUMN kode_mapel_dapodik TEXT;",
+            ),
+            (
+                "akademik_mapel",
+                "urutan_cetak_rapor",
+                "ALTER TABLE akademik_mapel ADD COLUMN urutan_cetak_rapor INTEGER NOT NULL DEFAULT 0;",
+            ),
+            (
+                "nilai_penilaian",
+                "peran_kurikulum",
+                "ALTER TABLE nilai_penilaian ADD COLUMN peran_kurikulum TEXT CHECK (peran_kurikulum IS NULL OR peran_kurikulum IN ('sumatif_lm', 'sts', 'sas', 'lainnya'));",
+            ),
+            (
+                "jurnal_mengajar",
+                "tp_ids",
+                "ALTER TABLE jurnal_mengajar ADD COLUMN tp_ids TEXT;",
+            ),
+            (
+                "uks_kunjungan",
+                "tinggi_cm",
+                "ALTER TABLE uks_kunjungan ADD COLUMN tinggi_cm REAL CHECK (tinggi_cm IS NULL OR (tinggi_cm >= 30 AND tinggi_cm <= 250));",
+            ),
+            (
+                "uks_kunjungan",
+                "berat_kg",
+                "ALTER TABLE uks_kunjungan ADD COLUMN berat_kg REAL CHECK (berat_kg IS NULL OR (berat_kg >= 5 AND berat_kg <= 250));",
+            ),
+        ] {
+            self.ensure_column(table, column, sql).await?;
+        }
         // v60: jenis `Pulang` + cakupan bel. Sebelum `ensure_sync_pulse`,
         // karena rebuild ikut membuang trigger pulse-nya.
         self.ensure_lesson_period_shape().await?;
@@ -6646,6 +7125,50 @@ impl TursoClient {
             vec![],
         )
         .await?;
+        // v86 / -2066: lampiran video soal berpotongan (cloud-only).
+        self.query_one(
+            "INSERT OR IGNORE INTO schema_migration (version, name, applied_at) VALUES (86, 'portal-ujian-video', datetime('now'));",
+            vec![],
+        )
+        .await?;
+        self.query_one(
+            "INSERT OR IGNORE INTO schema_migration (version, name, applied_at) VALUES (-2066, 'portal-ujian-video-v1', datetime('now'));",
+            vec![],
+        )
+        .await?;
+        // v87 / -2067: fondasi penilaian & e-Rapor multi-jenjang (Fase 1).
+        self.query_one(
+            "INSERT OR IGNORE INTO schema_migration (version, name, applied_at) VALUES (87, 'penilaian-erapor-fase1', datetime('now'));",
+            vec![],
+        )
+        .await?;
+        self.query_one(
+            "INSERT OR IGNORE INTO schema_migration (version, name, applied_at) VALUES (-2067, 'penilaian-erapor-fase1-v1', datetime('now'));",
+            vec![],
+        )
+        .await?;
+        // v88 / -2068: komponen rapor lengkap, konsolidasi wali & rapor beku (Fase 2).
+        self.query_one(
+            "INSERT OR IGNORE INTO schema_migration (version, name, applied_at) VALUES (88, 'penilaian-erapor-fase2', datetime('now'));",
+            vec![],
+        )
+        .await?;
+        self.query_one(
+            "INSERT OR IGNORE INTO schema_migration (version, name, applied_at) VALUES (-2068, 'penilaian-erapor-fase2-v1', datetime('now'));",
+            vec![],
+        )
+        .await?;
+        // v89 / -2069: jembatan e-Rapor 4 jenjang, PDF & WA rapor (Fase 3).
+        self.query_one(
+            "INSERT OR IGNORE INTO schema_migration (version, name, applied_at) VALUES (89, 'penilaian-erapor-fase3', datetime('now'));",
+            vec![],
+        )
+        .await?;
+        self.query_one(
+            "INSERT OR IGNORE INTO schema_migration (version, name, applied_at) VALUES (-2069, 'penilaian-erapor-fase3-v1', datetime('now'));",
+            vec![],
+        )
+        .await?;
 
         Ok(())
     }
@@ -7159,6 +7682,155 @@ impl TursoClient {
         }
     }
 
+    /// Proteksi Rapor Beku di cloud push: menolak outbox luring terlambat untuk
+    /// rombel+semester yang sudah `Dibekukan` / `Dipublikasikan` di server.
+    async fn check_rapor_beku_cloud_push(
+        &self,
+        domain: &str,
+        operation: &str,
+        entity_key: &str,
+        payload: &Value,
+    ) -> Result<Option<String>, CommandError> {
+        let mut ta = payload
+            .get("id_tahun_ajaran")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let mut sem = payload
+            .get("semester")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let mut rombel = payload
+            .get("id_rombel")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+
+        let row = payload
+            .get("grade")
+            .or_else(|| payload.get("nilaiPenilaian"))
+            .unwrap_or(payload);
+        if ta.is_empty() {
+            ta = row.get("id_tahun_ajaran").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+        }
+        if sem.is_empty() {
+            sem = row.get("semester").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+        }
+        if rombel.is_empty() {
+            rombel = row.get("id_rombel").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+        }
+
+        if ta.is_empty() || sem.is_empty() || rombel.is_empty() {
+            let lookup: Option<(&str, &str, String)> = match domain {
+                "grade" => {
+                    let id = row.get("id_penilaian").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(entity_key);
+                    Some(("SELECT id_tahun_ajaran, semester, id_rombel FROM nilai_penilaian WHERE id_penilaian = ? LIMIT 1;", id, id.to_owned()))
+                }
+                "grade-detail" => {
+                    let id_pen = payload.get("id_penilaian").and_then(Value::as_str).unwrap_or("");
+                    if !id_pen.is_empty() {
+                        Some(("SELECT id_tahun_ajaran, semester, id_rombel FROM nilai_penilaian WHERE id_penilaian = ? LIMIT 1;", id_pen, id_pen.to_owned()))
+                    } else {
+                        let id_n = payload.get("id_nilai").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(entity_key);
+                        Some(("SELECT p.id_tahun_ajaran, p.semester, p.id_rombel FROM nilai_siswa s JOIN nilai_penilaian p ON p.id_penilaian = s.id_penilaian WHERE s.id_nilai = ? LIMIT 1;", id_n, id_n.to_owned()))
+                    }
+                }
+                "grade-tp-link" => {
+                    let id_pen = payload.get("id_penilaian").and_then(Value::as_str).unwrap_or("");
+                    if !id_pen.is_empty() {
+                        Some(("SELECT id_tahun_ajaran, semester, id_rombel FROM nilai_penilaian WHERE id_penilaian = ? LIMIT 1;", id_pen, id_pen.to_owned()))
+                    } else {
+                        let id_t = payload.get("id_tautan").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(entity_key);
+                        Some(("SELECT p.id_tahun_ajaran, p.semester, p.id_rombel FROM nilai_penilaian_tp t JOIN nilai_penilaian p ON p.id_penilaian = t.id_penilaian WHERE t.id_tautan = ? LIMIT 1;", id_t, id_t.to_owned()))
+                    }
+                }
+                "grade-formative" if operation == "delete" => {
+                    let id = payload.get("id_formatif").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(entity_key);
+                    Some(("SELECT id_tahun_ajaran, semester, id_rombel FROM nilai_formatif_tp WHERE id_formatif = ? LIMIT 1;", id, id.to_owned()))
+                }
+                "cocurricular-project" => {
+                    let id = payload.get("id_projek").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(entity_key);
+                    Some(("SELECT id_tahun_ajaran, semester, id_rombel FROM kokurikuler_projek WHERE id_projek = ? LIMIT 1;", id, id.to_owned()))
+                }
+                "cocurricular-score" => {
+                    let id_p = payload.get("id_projek").and_then(Value::as_str).unwrap_or("");
+                    if !id_p.is_empty() {
+                        Some(("SELECT id_tahun_ajaran, semester, id_rombel FROM kokurikuler_projek WHERE id_projek = ? LIMIT 1;", id_p, id_p.to_owned()))
+                    } else {
+                        let id_np = payload.get("id_nilai_projek").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(entity_key);
+                        Some(("SELECT p.id_tahun_ajaran, p.semester, p.id_rombel FROM kokurikuler_nilai n JOIN kokurikuler_projek p ON p.id_projek = n.id_projek WHERE n.id_nilai_projek = ? LIMIT 1;", id_np, id_np.to_owned()))
+                    }
+                }
+                "extracurricular-score" => {
+                    let id = payload.get("id_anggota").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(entity_key);
+                    Some(("SELECT id_tahun_ajaran, semester, id_rombel FROM ekskul_anggota_nilai WHERE id_anggota = ? LIMIT 1;", id, id.to_owned()))
+                }
+                "achievement" => {
+                    let id = payload.get("id_prestasi").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(entity_key);
+                    Some(("SELECT id_tahun_ajaran, semester, id_rombel FROM prestasi_siswa WHERE id_prestasi = ? LIMIT 1;", id, id.to_owned()))
+                }
+                "pkl-score" => {
+                    let id = payload.get("id_pkl").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(entity_key);
+                    Some(("SELECT id_tahun_ajaran, semester, id_rombel FROM pkl_nilai_smk WHERE id_pkl = ? LIMIT 1;", id, id.to_owned()))
+                }
+                "physical-health" => {
+                    let id = payload.get("id_fisik").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(entity_key);
+                    Some(("SELECT id_tahun_ajaran, semester, id_rombel FROM fisik_kesehatan_sd WHERE id_fisik = ? LIMIT 1;", id, id.to_owned()))
+                }
+                _ => None,
+            };
+
+            if let Some((sql, _, key)) = lookup {
+                if !key.trim().is_empty() {
+                    if let Some(found) = self.query_one(sql, vec![json!(key)]).await?.to_objects().into_iter().next() {
+                        ta = found.get("id_tahun_ajaran").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+                        sem = found.get("semester").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+                        rombel = found.get("id_rombel").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+                    }
+                }
+            }
+        }
+
+        if ta.is_empty() || sem.is_empty() || rombel.is_empty() {
+            return Ok(None);
+        }
+
+        let is_guarded = matches!(
+            domain,
+            "grade"
+                | "grade-detail"
+                | "grade-tp-link"
+                | "grade-formative"
+                | "grade-description"
+                | "cocurricular-project"
+                | "cocurricular-score"
+                | "extracurricular-score"
+                | "achievement"
+                | "pkl-score"
+                | "physical-health"
+                | "homeroom-note"
+        );
+        if !is_guarded {
+            return Ok(None);
+        }
+
+        let frozen = self
+            .query_one(
+                "SELECT 1 AS beku FROM rapor_snapshot WHERE id_tahun_ajaran = ?1 AND semester = ?2 AND id_rombel = ?3 AND status IN ('Dibekukan', 'Dipublikasikan') LIMIT 1;",
+                vec![json!(ta), json!(sem), json!(rombel)],
+            )
+            .await?
+            .to_objects();
+        if !frozen.is_empty() {
+            return Ok(Some(rapor_beku::PESAN_RAPOR_BEKU.to_owned()));
+        }
+        Ok(None)
+    }
+
     /// Menjalankan ulang `ensure_schema` tanpa mempedulikan sentinel maupun
     /// cache proses. Dipakai saat push gagal karena kolom/tabel belum ada.
     async fn heal_schema(&self) -> Result<(), CommandError> {
@@ -7191,7 +7863,7 @@ impl TursoClient {
                 // Sentinel WAJIB dinaikkan setiap kali ensure_schema menambah
                 // tabel atau kolom — nilainya di sini dan pada INSERT di atas
                 // harus selalu sama.
-                "SELECT COUNT(*) AS total FROM schema_migration WHERE version = -2065;",
+                "SELECT COUNT(*) AS total FROM schema_migration WHERE version = -2069;",
                 vec![],
             )
             .await
@@ -8638,6 +9310,19 @@ impl TursoClient {
             }
 
             let collector = StatementCollector::default();
+            if let Some(beku_msg) = self
+                .check_rapor_beku_cloud_push(domain, operation, entity_key, &parsed_payload)
+                .await?
+            {
+                push_results.push(json!({
+                    "eventId": event_id,
+                    "status": "conflict",
+                    "reason": beku_msg.clone(),
+                    "message": beku_msg,
+                    "serverRevision": 0
+                }));
+                continue;
+            }
             if let Err(error) =
                 apply_event_to_turso(&collector, domain, operation, entity_key, &parsed_payload)
                     .await
@@ -10234,7 +10919,7 @@ impl TursoClient {
         self.ensure_schema_current().await?;
         let res = self
             .query_one(
-                "SELECT id, provider, api_key, api_url, sender_number, is_active, daily_limit, scan_masuk_enabled, scan_pulang_enabled, bolos_enabled, ambang_alfa_enabled, koreksi_admin_enabled, import_manual_enabled, uks_enabled, tagihan_enabled, created_at, updated_at FROM app_wa_config WHERE id = 'default' LIMIT 1;",
+                "SELECT id, provider, api_key, api_url, sender_number, is_active, daily_limit, scan_masuk_enabled, scan_pulang_enabled, bolos_enabled, ambang_alfa_enabled, koreksi_admin_enabled, import_manual_enabled, uks_enabled, tagihan_enabled, rapor_enabled, created_at, updated_at FROM app_wa_config WHERE id = 'default' LIMIT 1;",
                 vec![],
             )
             .await?;
@@ -10268,6 +10953,7 @@ impl TursoClient {
                 "importManualEnabled": on("import_manual_enabled"),
                 "uksEnabled": on("uks_enabled"),
                 "tagihanEnabled": on("tagihan_enabled"),
+                "raporEnabled": on("rapor_enabled"),
                 "createdAt": text("created_at"),
                 "updatedAt": text("updated_at"),
             });
@@ -10362,6 +11048,7 @@ impl TursoClient {
                 "importManualEnabled": false,
                 "uksEnabled": false,
                 "tagihanEnabled": false,
+                "raporEnabled": false,
                 "ambangAlfaLimit": super::wa_notification::DEFAULT_AMBANG_ALFA_LIMIT,
                 "ambangAlfaDays": super::wa_notification::DEFAULT_AMBANG_ALFA_DAYS,
                 "autoSendEnabled": false,
@@ -10425,6 +11112,7 @@ impl TursoClient {
         let uks_enabled = switches.uks;
         let tagihan_enabled = switches.tagihan;
         let tutup_buku_enabled = switches.tutup_buku;
+        let rapor_enabled = switches.rapor;
 
         let new_key = draft
             .get("apiKey")
@@ -10463,8 +11151,8 @@ impl TursoClient {
                 id, provider, api_key, api_url, sender_number, is_active, daily_limit,
                 scan_masuk_enabled, scan_pulang_enabled, bolos_enabled, ambang_alfa_enabled,
                 koreksi_admin_enabled, import_manual_enabled, uks_enabled, tagihan_enabled,
-                tutup_buku_enabled, created_at, updated_at
-            ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+                tutup_buku_enabled, rapor_enabled, created_at, updated_at
+            ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
             ON CONFLICT(id) DO UPDATE SET
                 provider = excluded.provider,
                 api_key = excluded.api_key,
@@ -10481,6 +11169,7 @@ impl TursoClient {
                 uks_enabled = excluded.uks_enabled,
                 tagihan_enabled = excluded.tagihan_enabled,
                 tutup_buku_enabled = excluded.tutup_buku_enabled,
+                rapor_enabled = excluded.rapor_enabled,
                 updated_at = datetime('now');"#,
             vec![
                 json!(provider),
@@ -10504,6 +11193,7 @@ impl TursoClient {
                 json!(uks_enabled),
                 json!(tagihan_enabled),
                 json!(tutup_buku_enabled),
+                json!(rapor_enabled),
             ],
         )];
 
@@ -12795,6 +13485,31 @@ fn canonical_sync_route(domain: &str, operation: &str) -> Option<(&'static str, 
         ("grade-detail", "delete") => ("grade-detail", "delete"),
         ("grade-type", "save") => ("grade-type", "save"),
         ("grade-type", "delete") => ("grade-type", "delete"),
+        ("grade-tp", "save") => ("grade-tp", "save"),
+        ("grade-tp", "delete") => ("grade-tp", "delete"),
+        ("grade-tp-link", "save") => ("grade-tp-link", "save"),
+        ("grade-tp-link", "delete") => ("grade-tp-link", "delete"),
+        ("grade-formative", "save") => ("grade-formative", "save"),
+        ("grade-formative", "delete") => ("grade-formative", "delete"),
+        ("grade-description", "save") => ("grade-description", "save"),
+        ("grade-config", "save") => ("grade-config", "save"),
+        ("cocurricular-project", "save") => ("cocurricular-project", "save"),
+        ("cocurricular-project", "delete") => ("cocurricular-project", "delete"),
+        ("cocurricular-score", "save") => ("cocurricular-score", "save"),
+        ("cocurricular-score", "delete") => ("cocurricular-score", "delete"),
+        ("extracurricular-master", "save") => ("extracurricular-master", "save"),
+        ("extracurricular-master", "delete") => ("extracurricular-master", "delete"),
+        ("extracurricular-score", "save") => ("extracurricular-score", "save"),
+        ("extracurricular-score", "delete") => ("extracurricular-score", "delete"),
+        ("achievement", "save") => ("achievement", "save"),
+        ("achievement", "delete") => ("achievement", "delete"),
+        ("pkl-score", "save") => ("pkl-score", "save"),
+        ("pkl-score", "delete") => ("pkl-score", "delete"),
+        ("physical-health", "save") => ("physical-health", "save"),
+        ("physical-health", "delete") => ("physical-health", "delete"),
+        ("homeroom-note", "save") => ("homeroom-note", "save"),
+        ("erapor-profile", "save") => ("erapor-profile", "save"),
+        ("erapor-profile", "delete") => ("erapor-profile", "delete"),
         _ => return None,
     };
     sync::is_canonical_sync_route(route.0, route.1).then_some(route)
@@ -15531,18 +16246,25 @@ async fn apply_event_to_turso(
                 let keterangan = row.get("keterangan").and_then(Value::as_str);
                 let urutan = row.get("urutan").and_then(Value::as_i64).unwrap_or(0);
                 let status_aktif = row.get("status_aktif").and_then(Value::as_i64).unwrap_or(1);
+                let ada_jenjang = row.get("jenjang").is_some();
+                let jenjang = row
+                    .get("jenjang")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty());
 
                 turso
                     .query_one(
                         r#"INSERT INTO akademik_unit (
-                        id_unit, nama_unit, keterangan, urutan, status_aktif,
+                        id_unit, nama_unit, keterangan, urutan, status_aktif, jenjang,
                         created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+                    ) VALUES (?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
                     ON CONFLICT(id_unit) DO UPDATE SET
                         nama_unit = excluded.nama_unit,
                         keterangan = excluded.keterangan,
                         urutan = excluded.urutan,
                         status_aktif = excluded.status_aktif,
+                        jenjang = CASE WHEN ? THEN excluded.jenjang ELSE akademik_unit.jenjang END,
                         updated_at = datetime('now');"#,
                         vec![
                             json!(id),
@@ -15550,6 +16272,8 @@ async fn apply_event_to_turso(
                             json!(keterangan),
                             json!(urutan),
                             json!(status_aktif),
+                            json!(jenjang),
+                            json!(i64::from(ada_jenjang)),
                         ],
                     )
                     .await?;
@@ -15668,11 +16392,17 @@ async fn apply_event_to_turso(
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|v| !v.is_empty());
+                let ada_fase = row.get("fase").is_some();
+                let fase = row
+                    .get("fase")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty());
 
                 turso.query_one(
                     r#"INSERT INTO akademik_rombel (
-                        id_rombel, id_tahun_ajaran, tingkat, id_jurusan, nama_rombel, id_wali_kelas, kapasitas, ruang_kelas, is_aktif, id_unit
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        id_rombel, id_tahun_ajaran, tingkat, id_jurusan, nama_rombel, id_wali_kelas, kapasitas, ruang_kelas, is_aktif, id_unit, fase
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id_rombel) DO UPDATE SET
                         id_tahun_ajaran = excluded.id_tahun_ajaran,
                         tingkat = excluded.tingkat,
@@ -15682,11 +16412,12 @@ async fn apply_event_to_turso(
                         kapasitas = excluded.kapasitas,
                         ruang_kelas = excluded.ruang_kelas,
                         is_aktif = excluded.is_aktif,
-                        id_unit = CASE WHEN ? THEN excluded.id_unit ELSE akademik_rombel.id_unit END;"#,
+                        id_unit = CASE WHEN ? THEN excluded.id_unit ELSE akademik_rombel.id_unit END,
+                        fase = CASE WHEN ? THEN excluded.fase ELSE akademik_rombel.fase END;"#,
                     vec![
                         json!(id), json!(id_ta), json!(tingkat), json!(id_jurusan),
                         json!(nama), json!(id_wali), json!(kapasitas), json!(ruang), json!(is_aktif),
-                        json!(id_unit), json!(i64::from(ada_unit))
+                        json!(id_unit), json!(fase), json!(i64::from(ada_unit)), json!(i64::from(ada_fase))
                     ],
                 ).await?;
             }
@@ -15865,11 +16596,22 @@ async fn apply_event_to_turso(
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|v| !v.is_empty());
+                let ada_dapodik = row.get("kode_mapel_dapodik").is_some();
+                let kode_dapodik = row
+                    .get("kode_mapel_dapodik")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty());
+                let ada_urutan_rapor = row.get("urutan_cetak_rapor").is_some();
+                let urutan_rapor = row
+                    .get("urutan_cetak_rapor")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
 
                 turso.query_one(
                     r#"INSERT INTO akademik_mapel (
-                        id_mapel, kode_mapel, nama_mapel, tingkat, kelompok, beban_jam, kkm, is_aktif, id_unit
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        id_mapel, kode_mapel, nama_mapel, tingkat, kelompok, beban_jam, kkm, is_aktif, id_unit, kode_mapel_dapodik, urutan_cetak_rapor
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id_mapel) DO UPDATE SET
                         kode_mapel = excluded.kode_mapel,
                         nama_mapel = excluded.nama_mapel,
@@ -15878,11 +16620,14 @@ async fn apply_event_to_turso(
                         beban_jam = excluded.beban_jam,
                         kkm = excluded.kkm,
                         is_aktif = excluded.is_aktif,
-                        id_unit = CASE WHEN ? THEN excluded.id_unit ELSE akademik_mapel.id_unit END;"#,
+                        id_unit = CASE WHEN ? THEN excluded.id_unit ELSE akademik_mapel.id_unit END,
+                        kode_mapel_dapodik = CASE WHEN ? THEN excluded.kode_mapel_dapodik ELSE akademik_mapel.kode_mapel_dapodik END,
+                        urutan_cetak_rapor = CASE WHEN ? THEN excluded.urutan_cetak_rapor ELSE akademik_mapel.urutan_cetak_rapor END;"#,
                     vec![
                         json!(id), json!(kode), json!(nama), json!(tingkat),
                         json!(kelompok), json!(beban), json!(kkm), json!(is_aktif),
-                        json!(id_unit), json!(i64::from(ada_unit))
+                        json!(id_unit), json!(kode_dapodik), json!(urutan_rapor),
+                        json!(i64::from(ada_unit)), json!(i64::from(ada_dapodik)), json!(i64::from(ada_urutan_rapor))
                     ],
                 ).await?;
             }
@@ -16303,6 +17048,305 @@ async fn apply_event_to_turso(
                     .await?;
             }
         }
+        ("grade-config", "save") => {
+            if let Some(values) = nilai_akhir::cloud_penilaian_config_values(payload, entity_key) {
+                turso
+                    .query_one(nilai_akhir::CLOUD_UPSERT_PENILAIAN_CONFIG_SQL, values)
+                    .await?;
+            }
+        }
+        ("grade-tp", "save") => {
+            if let Some(values) = master_tp::cloud_master_tp_values(payload, entity_key) {
+                turso
+                    .query_one(master_tp::CLOUD_UPSERT_MASTER_TP_SQL, values)
+                    .await?;
+            }
+        }
+        ("grade-tp", "delete") => {
+            let id = payload
+                .get("id_tp")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or(entity_key);
+            if !id.trim().is_empty() {
+                turso
+                    .query_one("DELETE FROM master_tp WHERE id_tp = ?;", vec![json!(id)])
+                    .await?;
+            }
+        }
+        ("grade-tp-link", "save") => {
+            if let Some(values) = intrakurikuler::cloud_tp_link_values(payload, entity_key) {
+                turso
+                    .query_one(intrakurikuler::CLOUD_UPSERT_TP_LINK_SQL, values)
+                    .await?;
+            }
+        }
+        ("grade-tp-link", "delete") => {
+            let id = payload
+                .get("id_tautan")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or(entity_key);
+            if !id.trim().is_empty() {
+                turso
+                    .query_one(
+                        "DELETE FROM nilai_penilaian_tp WHERE id_tautan = ?;",
+                        vec![json!(id)],
+                    )
+                    .await?;
+            }
+        }
+        ("grade-formative", "save") => {
+            if let Some(values) = intrakurikuler::cloud_formative_values(payload, entity_key) {
+                turso
+                    .query_one(intrakurikuler::CLOUD_UPSERT_FORMATIVE_SQL, values)
+                    .await?;
+            }
+        }
+        ("grade-formative", "delete") => {
+            let id = payload
+                .get("id_formatif")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or(entity_key);
+            if !id.trim().is_empty() {
+                turso
+                    .query_one(
+                        "DELETE FROM nilai_formatif_tp WHERE id_formatif = ?;",
+                        vec![json!(id)],
+                    )
+                    .await?;
+            }
+        }
+        ("grade-description", "save") => {
+            if let Some(values) = intrakurikuler::cloud_description_values(payload, entity_key) {
+                turso
+                    .query_one(intrakurikuler::CLOUD_UPSERT_DESCRIPTION_SQL, values)
+                    .await?;
+            }
+        }
+        ("cocurricular-project", "save") => {
+            if let Some(values) = kokurikuler::cloud_projek_values(payload, entity_key) {
+                turso
+                    .query_one(kokurikuler::CLOUD_UPSERT_PROJEK_SQL, values)
+                    .await?;
+            }
+        }
+        ("cocurricular-project", "delete") => {
+            let id = payload
+                .get("id_projek")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or(entity_key);
+            if !id.trim().is_empty() {
+                turso
+                    .query_one("DELETE FROM kokurikuler_nilai WHERE id_projek = ?;", vec![json!(id)])
+                    .await?;
+                turso
+                    .query_one("DELETE FROM kokurikuler_projek WHERE id_projek = ?;", vec![json!(id)])
+                    .await?;
+            }
+        }
+        ("cocurricular-score", "save") => {
+            if let Some(values) = kokurikuler::cloud_nilai_projek_values(payload, entity_key) {
+                turso
+                    .query_one(kokurikuler::CLOUD_UPSERT_NILAI_PROJEK_SQL, values)
+                    .await?;
+            }
+        }
+        ("cocurricular-score", "delete") => {
+            let id = payload
+                .get("id_nilai_projek")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or(entity_key);
+            if !id.trim().is_empty() {
+                turso
+                    .query_one("DELETE FROM kokurikuler_nilai WHERE id_nilai_projek = ?;", vec![json!(id)])
+                    .await?;
+            }
+        }
+        ("extracurricular-master", "save") => {
+            if let Some(values) = non_intrakurikuler::cloud_ekskul_master_values(payload, entity_key) {
+                turso
+                    .query_one(non_intrakurikuler::CLOUD_UPSERT_EKSKUL_MASTER_SQL, values)
+                    .await?;
+            }
+        }
+        ("extracurricular-master", "delete") => {
+            let id = payload
+                .get("id_ekskul")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or(entity_key);
+            if !id.trim().is_empty() {
+                turso
+                    .query_one("DELETE FROM ekskul_master WHERE id_ekskul = ?;", vec![json!(id)])
+                    .await?;
+            }
+        }
+        ("extracurricular-score", "save") => {
+            if let Some(values) = non_intrakurikuler::cloud_ekskul_score_values(payload, entity_key) {
+                turso
+                    .query_one(non_intrakurikuler::CLOUD_UPSERT_EKSKUL_SCORE_SQL, values)
+                    .await?;
+            }
+        }
+        ("extracurricular-score", "delete") => {
+            let id = payload
+                .get("id_anggota")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or(entity_key);
+            if !id.trim().is_empty() {
+                turso
+                    .query_one("DELETE FROM ekskul_anggota_nilai WHERE id_anggota = ?;", vec![json!(id)])
+                    .await?;
+            }
+        }
+        ("achievement", "save") => {
+            if let Some(values) = non_intrakurikuler::cloud_prestasi_values(payload, entity_key) {
+                turso
+                    .query_one(non_intrakurikuler::CLOUD_UPSERT_PRESTASI_SQL, values)
+                    .await?;
+            }
+        }
+        ("achievement", "delete") => {
+            let id = payload
+                .get("id_prestasi")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or(entity_key);
+            if !id.trim().is_empty() {
+                turso
+                    .query_one("DELETE FROM prestasi_siswa WHERE id_prestasi = ?;", vec![json!(id)])
+                    .await?;
+            }
+        }
+        ("pkl-score", "save") => {
+            if let Some(values) = non_intrakurikuler::cloud_pkl_values(payload, entity_key) {
+                turso
+                    .query_one(non_intrakurikuler::CLOUD_UPSERT_PKL_SQL, values)
+                    .await?;
+            }
+        }
+        ("pkl-score", "delete") => {
+            let id = payload
+                .get("id_pkl")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or(entity_key);
+            if !id.trim().is_empty() {
+                turso
+                    .query_one("DELETE FROM pkl_nilai_smk WHERE id_pkl = ?;", vec![json!(id)])
+                    .await?;
+            }
+        }
+        ("physical-health", "save") => {
+            if let Some(values) = non_intrakurikuler::cloud_fisik_values(payload, entity_key) {
+                turso
+                    .query_one(non_intrakurikuler::CLOUD_UPSERT_FISIK_SQL, values)
+                    .await?;
+            }
+        }
+        ("physical-health", "delete") => {
+            let id = payload
+                .get("id_fisik")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or(entity_key);
+            if !id.trim().is_empty() {
+                turso
+                    .query_one("DELETE FROM fisik_kesehatan_sd WHERE id_fisik = ?;", vec![json!(id)])
+                    .await?;
+            }
+        }
+        ("homeroom-note", "save") => {
+            if let Some(values) = rapor_beku::cloud_catatan_wali_values(payload, entity_key) {
+                turso
+                    .query_one(rapor_beku::CLOUD_UPSERT_CATATAN_WALI_SQL, values)
+                    .await?;
+            }
+        }
+        ("erapor-profile", "save") => {
+            let id_profile = payload
+                .get("id_profile")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or(entity_key);
+            if let (Some(kode), Some(nama), Some(jenjang), Some(config_json)) = (
+                payload.get("kode_profile").and_then(Value::as_str),
+                payload.get("nama_profile").and_then(Value::as_str),
+                payload.get("jenjang").and_then(Value::as_str),
+                payload.get("config_json").and_then(Value::as_str),
+            ) {
+                let versi = payload
+                    .get("versi_template")
+                    .and_then(Value::as_str)
+                    .unwrap_or("2026");
+                let is_bawaan = payload.get("is_bawaan").and_then(Value::as_i64).unwrap_or(0);
+                let is_aktif = payload.get("is_aktif").and_then(Value::as_i64).unwrap_or(1);
+                let updated_by = payload.get("updated_by").cloned().unwrap_or(Value::Null);
+                let created_at = payload
+                    .get("created_at")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let updated_at = payload
+                    .get("updated_at")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                turso
+                    .query_one(
+                        "INSERT INTO erapor_export_profile (
+                            id_profile, kode_profile, nama_profile, jenjang, versi_template,
+                            config_json, is_bawaan, is_aktif, updated_by, created_at, updated_at
+                         ) VALUES (
+                            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                            COALESCE(NULLIF(?10, ''), datetime('now')),
+                            COALESCE(NULLIF(?11, ''), datetime('now'))
+                         )
+                         ON CONFLICT(id_profile) DO UPDATE SET
+                            kode_profile = excluded.kode_profile,
+                            nama_profile = excluded.nama_profile,
+                            jenjang = excluded.jenjang,
+                            versi_template = excluded.versi_template,
+                            config_json = excluded.config_json,
+                            is_bawaan = excluded.is_bawaan,
+                            is_aktif = excluded.is_aktif,
+                            updated_by = excluded.updated_by,
+                            updated_at = excluded.updated_at;",
+                        vec![
+                            json!(id_profile),
+                            json!(kode),
+                            json!(nama),
+                            json!(jenjang),
+                            json!(versi),
+                            json!(config_json),
+                            json!(is_bawaan),
+                            json!(is_aktif),
+                            updated_by,
+                            json!(created_at),
+                            json!(updated_at),
+                        ],
+                    )
+                    .await?;
+            }
+        }
+        ("erapor-profile", "delete") => {
+            let id = payload
+                .get("id_profile")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or(entity_key);
+            if !id.trim().is_empty() {
+                turso
+                    .query_one(
+                        "DELETE FROM erapor_export_profile WHERE id_profile = ?;",
+                        vec![json!(id)],
+                    )
+                    .await?;
+            }
+        }
         ("grade-type", "delete") => {
             let id = payload
                 .get("id_jenis")
@@ -16333,17 +17377,25 @@ async fn apply_event_to_turso(
                     row.get(kunci).and_then(Value::as_i64).unwrap_or(bawaan)
                 };
 
+                let has_peran = row.get("peran_kurikulum").and_then(Value::as_str).is_some();
+                let peran_kurikulum = row
+                    .get("peran_kurikulum")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty());
+
                 turso
                     .query_one(
                         r#"INSERT INTO nilai_penilaian (
                             id_penilaian, id_tahun_ajaran, semester, id_rombel, id_mapel,
                             id_guru, jenis, nama_penilaian, tanggal, bobot, kkm,
-                            nilai_maks, catatan, created_at, updated_at, id_jenis
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            nilai_maks, catatan, created_at, updated_at, id_jenis, peran_kurikulum
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(id_penilaian) DO UPDATE SET
                             -- `id_jenis` hanya diperbarui bila pengirim membawanya:
                             -- perangkat lama tidak mengenal kolom ini.
                             id_jenis = COALESCE(excluded.id_jenis, nilai_penilaian.id_jenis),
+                            peran_kurikulum = CASE WHEN ? THEN excluded.peran_kurikulum ELSE nilai_penilaian.peran_kurikulum END,
                             id_tahun_ajaran = excluded.id_tahun_ajaran,
                             semester = excluded.semester,
                             id_rombel = excluded.id_rombel,
@@ -16381,6 +17433,8 @@ async fn apply_event_to_turso(
                                 .and_then(Value::as_str)
                                 .map(str::trim)
                                 .filter(|v| !v.is_empty())),
+                            json!(peran_kurikulum),
+                            json!(if has_peran { 1 } else { 0 }),
                         ],
                     )
                     .await?;
@@ -16510,6 +17564,18 @@ async fn apply_event_to_turso(
                 let paraf_nama = row.get("paraf_nama").and_then(Value::as_str);
                 let paraf_operator = row.get("paraf_operator").and_then(Value::as_str);
                 let paraf_at = row.get("paraf_at").and_then(Value::as_str);
+                let has_tp_ids = row.get("tp_ids").is_some();
+                let tp_ids = match row.get("tp_ids") {
+                    Some(Value::String(s)) => {
+                        let clean = s.trim();
+                        if clean.is_empty() { None } else { Some(clean.to_owned()) }
+                    }
+                    Some(Value::Array(_)) => {
+                        let parsed = master_tp::validate_tp_ids(row.get("tp_ids")).ok();
+                        parsed.filter(|v| !v.is_empty()).and_then(|v| serde_json::to_string(&v).ok())
+                    }
+                    _ => None,
+                };
                 let created_at = row.get("created_at").and_then(Value::as_str).unwrap_or("");
                 let updated_at = row.get("updated_at").and_then(Value::as_str).unwrap_or("");
 
@@ -16517,8 +17583,8 @@ async fn apply_event_to_turso(
                     .query_one(
                         r#"INSERT INTO jurnal_mengajar (
                         id_jurnal, id_presensi_mapel, materi_disampaikan, kendala, tindak_lanjut,
-                        paraf_nama, paraf_operator, paraf_at, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        paraf_nama, paraf_operator, paraf_at, tp_ids, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id_jurnal) DO UPDATE SET
                         id_presensi_mapel = excluded.id_presensi_mapel,
                         materi_disampaikan = excluded.materi_disampaikan,
@@ -16527,6 +17593,7 @@ async fn apply_event_to_turso(
                         paraf_nama = excluded.paraf_nama,
                         paraf_operator = excluded.paraf_operator,
                         paraf_at = excluded.paraf_at,
+                        tp_ids = CASE WHEN ? THEN excluded.tp_ids ELSE jurnal_mengajar.tp_ids END,
                         updated_at = excluded.updated_at;"#,
                         vec![
                             json!(id),
@@ -16537,8 +17604,10 @@ async fn apply_event_to_turso(
                             json!(paraf_nama),
                             json!(paraf_operator),
                             json!(paraf_at),
+                            json!(tp_ids),
                             json!(created_at),
                             json!(updated_at),
+                            json!(if has_tp_ids { 1 } else { 0 }),
                         ],
                     )
                     .await?;
@@ -22960,6 +24029,125 @@ mod tests {
             );
 
             for versi in [84_i64, -2064_i64] {
+                let ada_migrasi: i64 = connection
+                    .query_row(
+                        "SELECT COUNT(*) FROM schema_migration WHERE version = ?1;",
+                        [versi],
+                        |row| row.get(0),
+                    )
+                    .expect("cek schema_migration");
+                assert_eq!(ada_migrasi, 1, "versi migrasi {versi} tidak tercatat");
+            }
+        });
+    }
+
+    /// Database cloud yang berhenti di sentinel `-2068` (v88) wajib naik
+    /// ke v89 saat `ensure_schema_current()` dipanggil, membuat tabel
+    /// `erapor_export_profile`, menambah `app_wa_config.rapor_enabled`, dan
+    /// melebarkan CHECK `notifikasi_wa.jenis` agar menerima `'rapor'`.
+    #[test]
+    fn migrasi_v89_dari_sentinel_v88_membuat_erapor_profile_dan_wa_rapor() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime uji");
+        runtime.block_on(async {
+            let dir = tempfile::tempdir().expect("direktori sementara");
+            let hub = dir.path().join("sppg-hub.db");
+            let init_client = TursoClient::local_file(
+                Url::parse("https://upgrade-v89-1.sppg.invalid").expect("origin uji 1"),
+                &hub,
+                Client::new(),
+            );
+            init_client.ensure_schema().await.expect("provisioning lokal");
+
+            let connection = rusqlite::Connection::open(&hub).expect("buka hub");
+            connection
+                .execute_batch(
+                    "DROP TABLE erapor_export_profile;
+                     DROP TABLE notifikasi_wa;
+                     CREATE TABLE notifikasi_wa (
+                        id_notifikasi TEXT PRIMARY KEY,
+                        dedupe_key TEXT NOT NULL,
+                        jenis TEXT NOT NULL CHECK (jenis IN ('scan_masuk', 'scan_pulang', 'bolos', 'ambang_alfa', 'koreksi_admin', 'import_manual', 'uks', 'tagihan', 'tutup_buku')),
+                        id_siswa TEXT,
+                        tujuan_nomor TEXT NOT NULL,
+                        isi_pesan TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'Menunggu' CHECK (status IN ('Menunggu', 'Terkirim', 'Gagal', 'Dibatalkan')),
+                        attempt_count INTEGER NOT NULL DEFAULT 0,
+                        last_error TEXT,
+                        sent_at TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        klaim_oleh TEXT,
+                        klaim_sampai TEXT
+                     );
+                     DROP TABLE app_wa_config;
+                     CREATE TABLE app_wa_config (
+                        id TEXT PRIMARY KEY,
+                        provider TEXT NOT NULL DEFAULT 'fonnte' CHECK (provider IN ('fonnte', 'wablas', 'custom')),
+                        api_key TEXT NOT NULL DEFAULT '',
+                        api_url TEXT,
+                        sender_number TEXT,
+                        is_active INTEGER NOT NULL DEFAULT 0,
+                        daily_limit INTEGER NOT NULL DEFAULT 1000,
+                        scan_masuk_enabled INTEGER NOT NULL DEFAULT 0,
+                        scan_pulang_enabled INTEGER NOT NULL DEFAULT 0,
+                        bolos_enabled INTEGER NOT NULL DEFAULT 1,
+                        ambang_alfa_enabled INTEGER NOT NULL DEFAULT 1,
+                        koreksi_admin_enabled INTEGER NOT NULL DEFAULT 0,
+                        import_manual_enabled INTEGER NOT NULL DEFAULT 0,
+                        uks_enabled INTEGER NOT NULL DEFAULT 0,
+                        tagihan_enabled INTEGER NOT NULL DEFAULT 0,
+                        tutup_buku_enabled INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                     );
+                     DELETE FROM schema_migration WHERE version = 89 OR version <= -2069;",
+                )
+                .expect("siapkan database v88");
+
+            let client = TursoClient::local_file(
+                Url::parse("https://upgrade-v89-2.sppg.invalid").expect("origin uji 2"),
+                &hub,
+                Client::new(),
+            );
+            client.ensure_schema_current().await.expect("upgrade ke v89");
+
+            let ada_profile: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'erapor_export_profile';",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("cek tabel erapor_export_profile");
+            assert_eq!(ada_profile, 1, "tabel erapor_export_profile tidak dibuat");
+
+            let mut stmt = connection
+                .prepare("PRAGMA table_info(app_wa_config);")
+                .expect("pragma app_wa_config");
+            let wa_cols: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .expect("query kolom app_wa_config")
+                .map(|r| r.expect("nama kolom"))
+                .collect();
+            assert!(
+                wa_cols.iter().any(|c| c == "rapor_enabled"),
+                "kolom app_wa_config.rapor_enabled tidak ditambahkan"
+            );
+
+            let notif_ddl: String = connection
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notifikasi_wa';",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("cek ddl notifikasi_wa");
+            assert!(
+                notif_ddl.contains("'rapor'"),
+                "CHECK notifikasi_wa.jenis belum memuat 'rapor'"
+            );
+
+            for versi in [89_i64, -2069_i64] {
                 let ada_migrasi: i64 = connection
                     .query_row(
                         "SELECT COUNT(*) FROM schema_migration WHERE version = ?1;",

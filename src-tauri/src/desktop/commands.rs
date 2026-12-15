@@ -7614,6 +7614,494 @@ pub fn desktop_grade_set_lock(
     super::nilai_akhir::set_lock(&state, &id_tahun_ajaran, &semester, terkunci)
 }
 
+/// Menyimpan konfigurasi penilaian & identitas cetak rapor per unit.
+#[tauri::command]
+pub fn desktop_grade_save_unit_config(
+    state: State<'_, DesktopState>,
+    draft: Value,
+) -> Result<Value, CommandError> {
+    require_permission(&state, "grades.configure")?;
+    super::nilai_akhir::save_unit_config(&state, draft)
+}
+
+/// Mengambil daftar Master Tujuan Pembelajaran (TP).
+#[tauri::command]
+pub fn desktop_grade_list_tp(
+    state: State<'_, DesktopState>,
+    filter: Option<Value>,
+) -> Result<Value, CommandError> {
+    require_any_permission(
+        &state,
+        &[
+            "grades.view",
+            "grades.manage",
+            "grades.configure",
+            "teaching_journal.view",
+            "teaching_journal.manage",
+        ],
+    )?;
+    super::master_tp::list_master_tp(&state, filter.unwrap_or(Value::Null))
+}
+
+/// Menyimpan atau memperbarui satu Tujuan Pembelajaran (TP).
+#[tauri::command]
+pub fn desktop_grade_save_tp(
+    state: State<'_, DesktopState>,
+    draft: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_any_permission(&state, &["grades.manage", "grades.configure"])?;
+    super::master_tp::save_master_tp(&state, &operator, draft)
+}
+
+/// Menghapus Tujuan Pembelajaran (TP) yang belum dipakai penilaian.
+#[tauri::command]
+pub fn desktop_grade_delete_tp(
+    state: State<'_, DesktopState>,
+    id_tp: String,
+) -> Result<Value, CommandError> {
+    let operator = require_any_permission(&state, &["grades.manage", "grades.configure"])?;
+    super::master_tp::delete_master_tp(&state, &operator, &id_tp)
+}
+
+/// Menyalin Master TP dari periode lain ke periode target.
+#[tauri::command]
+pub fn desktop_grade_copy_tp(
+    state: State<'_, DesktopState>,
+    draft: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_any_permission(&state, &["grades.manage", "grades.configure"])?;
+    super::master_tp::copy_master_tp(&state, &operator, draft)
+}
+
+/// Mengimpor batch Master TP dari Excel/CSV.
+#[tauri::command]
+pub fn desktop_grade_import_tp(
+    state: State<'_, DesktopState>,
+    draft: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_any_permission(&state, &["grades.manage", "grades.configure"])?;
+    super::master_tp::import_master_tp(&state, &operator, draft)
+}
+
+/// Mengambil matriks ceklis formatif per TP untuk satu kelas × mapel × semester.
+#[tauri::command]
+pub fn desktop_grade_list_formative(
+    state: State<'_, DesktopState>,
+    id_tahun_ajaran: String,
+    semester: String,
+    id_rombel: String,
+    id_mapel: String,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.view")?;
+    super::intrakurikuler::list_formative(
+        &state,
+        &operator,
+        &id_tahun_ajaran,
+        &semester,
+        &id_rombel,
+        &id_mapel,
+    )
+}
+
+/// Menyimpan batch ceklis formatif per TP.
+#[tauri::command]
+pub fn desktop_grade_save_formative(
+    state: State<'_, DesktopState>,
+    draft: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.manage")?;
+    super::intrakurikuler::save_formative(&state, &operator, draft)
+}
+
+/// Mengambil workspace nilai akhir + deskripsi otomatis/manual per kelas × mapel.
+#[tauri::command]
+pub fn desktop_grade_class_workspace(
+    state: State<'_, DesktopState>,
+    id_tahun_ajaran: String,
+    semester: String,
+    id_rombel: String,
+    id_mapel: String,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.view")?;
+    super::intrakurikuler::class_workspace(
+        &state,
+        &operator,
+        &id_tahun_ajaran,
+        &semester,
+        &id_rombel,
+        &id_mapel,
+    )
+}
+
+/// Menyimpan deskripsi capaian kompetensi manual & status verifikasi mapel.
+#[tauri::command]
+pub fn desktop_grade_save_description(
+    state: State<'_, DesktopState>,
+    draft: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.manage")?;
+    super::intrakurikuler::save_description(&state, &operator, draft)
+}
+
+/// Mengambil daftar dimensi, elemen, dan sub-elemen kokurikuler bawaan.
+#[tauri::command]
+pub fn desktop_grade_cocurricular_dimensions(
+    state: State<'_, DesktopState>,
+) -> Result<Value, CommandError> {
+    require_permission(&state, "grades.view")?;
+    Ok(super::kokurikuler::list_dimensions())
+}
+
+/// Mengambil daftar projek kokurikuler (P5) per rombel dan semester.
+#[tauri::command]
+pub fn desktop_grade_cocurricular_list_projects(
+    state: State<'_, DesktopState>,
+    filter: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.view")?;
+    super::kokurikuler::list_projects(&state, &operator, filter)
+}
+
+/// Menyimpan atau memperbarui projek kokurikuler (P5).
+#[tauri::command]
+pub fn desktop_grade_cocurricular_save_project(
+    state: State<'_, DesktopState>,
+    draft: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.cocurricular")?;
+    super::kokurikuler::save_project(&state, &operator, draft)
+}
+
+/// Menghapus projek kokurikuler beserta nilai siswanya.
+#[tauri::command]
+pub fn desktop_grade_cocurricular_delete_project(
+    state: State<'_, DesktopState>,
+    id_projek: String,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.cocurricular")?;
+    super::kokurikuler::delete_project(&state, &operator, &id_projek)
+}
+
+/// Mengambil matriks siswa dan capaian projek kokurikuler.
+#[tauri::command]
+pub fn desktop_grade_cocurricular_get_scores(
+    state: State<'_, DesktopState>,
+    id_projek: String,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.view")?;
+    super::kokurikuler::get_project_scores(&state, &operator, &id_projek)
+}
+
+/// Menyimpan batch capaian sub-elemen dan catatan proses kokurikuler.
+#[tauri::command]
+pub fn desktop_grade_cocurricular_save_scores(
+    state: State<'_, DesktopState>,
+    draft: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.cocurricular")?;
+    super::kokurikuler::save_project_scores(&state, &operator, draft)
+}
+
+/// Mengambil daftar master ekstrakurikuler.
+#[tauri::command]
+pub fn desktop_grade_ekskul_list_master(
+    state: State<'_, DesktopState>,
+    filter: Value,
+) -> Result<Value, CommandError> {
+    require_permission(&state, "grades.view")?;
+    super::non_intrakurikuler::list_ekskul_master(&state, filter)
+}
+
+/// Menyimpan master ekstrakurikuler.
+#[tauri::command]
+pub fn desktop_grade_ekskul_save_master(
+    state: State<'_, DesktopState>,
+    draft: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.extracurricular")?;
+    super::non_intrakurikuler::save_ekskul_master(&state, &operator, draft)
+}
+
+/// Menghapus master ekstrakurikuler yang belum dipakai.
+#[tauri::command]
+pub fn desktop_grade_ekskul_delete_master(
+    state: State<'_, DesktopState>,
+    id_ekskul: String,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.extracurricular")?;
+    super::non_intrakurikuler::delete_ekskul_master(&state, &operator, &id_ekskul)
+}
+
+/// Mengambil daftar nilai keanggotaan ekstrakurikuler.
+#[tauri::command]
+pub fn desktop_grade_ekskul_list_scores(
+    state: State<'_, DesktopState>,
+    filter: Value,
+) -> Result<Value, CommandError> {
+    require_permission(&state, "grades.view")?;
+    super::non_intrakurikuler::list_ekskul_scores(&state, filter)
+}
+
+/// Menyimpan batch nilai ekstrakurikuler per rombel.
+#[tauri::command]
+pub fn desktop_grade_ekskul_save_scores(
+    state: State<'_, DesktopState>,
+    draft: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.extracurricular")?;
+    super::non_intrakurikuler::save_ekskul_scores(&state, &operator, draft)
+}
+
+/// Menghapus keanggotaan dan nilai ekstrakurikuler siswa.
+#[tauri::command]
+pub fn desktop_grade_ekskul_delete_score(
+    state: State<'_, DesktopState>,
+    id_anggota: String,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.extracurricular")?;
+    super::non_intrakurikuler::delete_ekskul_score(&state, &operator, &id_anggota)
+}
+
+/// Mengambil daftar prestasi siswa per rombel dan semester.
+#[tauri::command]
+pub fn desktop_grade_prestasi_list(
+    state: State<'_, DesktopState>,
+    filter: Value,
+) -> Result<Value, CommandError> {
+    require_permission(&state, "grades.view")?;
+    super::non_intrakurikuler::list_prestasi(&state, filter)
+}
+
+/// Menyimpan data prestasi siswa.
+#[tauri::command]
+pub fn desktop_grade_prestasi_save(
+    state: State<'_, DesktopState>,
+    draft: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_any_permission(
+        &state,
+        &["grades.extracurricular", "grades.homeroom", "grades.manage_all"],
+    )?;
+    super::non_intrakurikuler::save_prestasi(&state, &operator, draft)
+}
+
+/// Menghapus data prestasi siswa.
+#[tauri::command]
+pub fn desktop_grade_prestasi_delete(
+    state: State<'_, DesktopState>,
+    id_prestasi: String,
+) -> Result<Value, CommandError> {
+    let operator = require_any_permission(
+        &state,
+        &["grades.extracurricular", "grades.homeroom", "grades.manage_all"],
+    )?;
+    super::non_intrakurikuler::delete_prestasi(&state, &operator, &id_prestasi)
+}
+
+/// Mengambil daftar nilai PKL SMK per rombel dan semester.
+#[tauri::command]
+pub fn desktop_grade_pkl_list(
+    state: State<'_, DesktopState>,
+    filter: Value,
+) -> Result<Value, CommandError> {
+    require_permission(&state, "grades.view")?;
+    super::non_intrakurikuler::list_pkl_smk(&state, filter)
+}
+
+/// Menyimpan data PKL SMK siswa.
+#[tauri::command]
+pub fn desktop_grade_pkl_save(
+    state: State<'_, DesktopState>,
+    draft: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.pkl")?;
+    super::non_intrakurikuler::save_pkl_smk(&state, &operator, draft)
+}
+
+/// Menghapus data PKL SMK siswa.
+#[tauri::command]
+pub fn desktop_grade_pkl_delete(
+    state: State<'_, DesktopState>,
+    id_pkl: String,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.pkl")?;
+    super::non_intrakurikuler::delete_pkl_smk(&state, &operator, &id_pkl)
+}
+
+/// Mengambil daftar data fisik dan kesehatan SD per rombel.
+#[tauri::command]
+pub fn desktop_grade_fisik_list(
+    state: State<'_, DesktopState>,
+    filter: Value,
+) -> Result<Value, CommandError> {
+    require_permission(&state, "grades.view")?;
+    super::non_intrakurikuler::list_fisik_sd(&state, filter)
+}
+
+/// Menyimpan batch data fisik dan kesehatan SD.
+#[tauri::command]
+pub fn desktop_grade_fisik_save(
+    state: State<'_, DesktopState>,
+    draft: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_any_permission(&state, &["grades.homeroom", "grades.manage_all"])?;
+    super::non_intrakurikuler::save_fisik_sd(&state, &operator, draft)
+}
+
+/// Menarik data tinggi dan berat badan terbaru dari UKS pusat (online-only).
+#[tauri::command]
+pub async fn desktop_grade_fisik_pull_uks(
+    state: State<'_, DesktopState>,
+    filter: Value,
+) -> Result<Value, CommandError> {
+    require_permission(&state, "uks.view")?;
+    let operator = require_any_permission(&state, &["grades.homeroom", "grades.manage_all"])?;
+    super::non_intrakurikuler::pull_fisik_dari_uks(&state, &operator, filter).await
+}
+
+/// Mengambil workspace konsolidasi wali kelas, leger kehadiran, dan status Rapor Beku.
+#[tauri::command]
+pub async fn desktop_grade_homeroom_workspace(
+    state: State<'_, DesktopState>,
+    query: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_any_permission(
+        &state,
+        &["grades.homeroom", "grades.view", "grades.manage_all"],
+    )?;
+    super::rapor_beku::get_homeroom_workspace(&state, &operator, query).await
+}
+
+/// Menyimpan batch catatan wali kelas, tanggapan ortu, dan keputusan kenaikan kelas.
+#[tauri::command]
+pub fn desktop_grade_homeroom_save_notes(
+    state: State<'_, DesktopState>,
+    draft: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_any_permission(&state, &["grades.homeroom", "grades.manage_all"])?;
+    super::rapor_beku::save_homeroom_notes(&state, &operator, draft)
+}
+
+/// Mengambil ringkasan agregat kasus BK dari server pusat (online-only, tanpa kronologi).
+#[tauri::command]
+pub async fn desktop_grade_homeroom_bk_summary(
+    state: State<'_, DesktopState>,
+    query: Value,
+) -> Result<Value, CommandError> {
+    require_permission(&state, "counseling.view")?;
+    let operator = require_any_permission(&state, &["grades.homeroom", "grades.manage_all"])?;
+    super::rapor_beku::get_bk_reference_summary(&state, &operator, query).await
+}
+
+/// Membekukan rapor satu rombel menjadi snapshot immutable (wajib online).
+#[tauri::command]
+pub async fn desktop_grade_rapor_freeze(
+    state: State<'_, DesktopState>,
+    body: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.freeze")?;
+    super::rapor_beku::freeze_rapor_rombel(&state, &operator, body).await
+}
+
+/// Memublikasikan Rapor Beku ke Portal Wali (wajib online).
+#[tauri::command]
+pub async fn desktop_grade_rapor_publish(
+    state: State<'_, DesktopState>,
+    body: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.publish")?;
+    super::rapor_beku::publish_rapor_rombel(&state, &operator, body, true).await
+}
+
+/// Menarik kembali publikasi Rapor Beku dari Portal Wali (wajib online).
+#[tauri::command]
+pub async fn desktop_grade_rapor_unpublish(
+    state: State<'_, DesktopState>,
+    body: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.publish")?;
+    super::rapor_beku::publish_rapor_rombel(&state, &operator, body, false).await
+}
+
+/// Membuka kunci Rapor Beku khusus Superadmin dengan alasan audit wajib.
+#[tauri::command]
+pub async fn desktop_grade_rapor_unfreeze(
+    state: State<'_, DesktopState>,
+    body: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.unfreeze")?;
+    super::rapor_beku::unfreeze_rapor_rombel(&state, &operator, body).await
+}
+
+/// Mengambil daftar versi Rapor Beku dan log audit rapor.
+#[tauri::command]
+pub async fn desktop_grade_rapor_snapshots(
+    state: State<'_, DesktopState>,
+    query: Value,
+) -> Result<Value, CommandError> {
+    require_permission(&state, "grades.view")?;
+    super::rapor_beku::list_rapor_snapshots(&state, query).await
+}
+
+/// Pra-validasi (Pre-flight Check) sebelum pembekuan atau ekspor e-Rapor.
+#[tauri::command]
+pub fn desktop_grade_rapor_preflight(
+    state: State<'_, DesktopState>,
+    query: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_any_permission(&state, &["grades.view", "grades.homeroom", "grades.manage_all"])?;
+    super::rapor_beku::get_preflight_rapor(&state, &operator, query)
+}
+
+/// Mengambil bundle lengkap rapor (dari Rapor Beku jika ada, atau pratinjau lokal).
+#[tauri::command]
+pub async fn desktop_grade_rapor_bundle(
+    state: State<'_, DesktopState>,
+    query: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_any_permission(&state, &["grades.view", "grades.homeroom", "grades.manage_all"])?;
+    super::rapor_beku::get_rapor_bundle(&state, &operator, query).await
+}
+
+/// Mengantrekan pengumuman WA terbit rapor ke cloud untuk siswa rombel (wajib online).
+#[tauri::command]
+pub async fn desktop_grade_rapor_notify_wa(
+    state: State<'_, DesktopState>,
+    body: Value,
+) -> Result<Value, CommandError> {
+    require_permission(&state, "grades.publish")?;
+    super::rapor_beku::notify_wa_rapor_rombel(&state, body).await
+}
+
+/// Mengambil daftar profil mapper ekspor e-Rapor (bawaan + kustom).
+#[tauri::command]
+pub fn desktop_grade_erapor_list_profiles(
+    state: State<'_, DesktopState>,
+) -> Result<Value, CommandError> {
+    require_any_permission(&state, &["grades.view", "grades.manage", "grades.erapor_mapper"])?;
+    super::erapor_profile::list_erapor_profiles(&state)
+}
+
+/// Menyimpan/memperbarui profil mapper ekspor e-Rapor (khusus Superadmin).
+#[tauri::command]
+pub async fn desktop_grade_erapor_save_profile(
+    state: State<'_, DesktopState>,
+    draft: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.erapor_mapper")?;
+    super::erapor_profile::save_erapor_profile(&state, &operator, draft).await
+}
+
+/// Menghapus profil mapper ekspor e-Rapor kustom (khusus Superadmin).
+#[tauri::command]
+pub fn desktop_grade_erapor_delete_profile(
+    state: State<'_, DesktopState>,
+    body: Value,
+) -> Result<Value, CommandError> {
+    let operator = require_permission(&state, "grades.erapor_mapper")?;
+    super::erapor_profile::delete_erapor_profile(&state, &operator, body)
+}
+
 /// Rekap nilai akhir satu rombel × mapel × semester, dihitung saat diminta.
 #[tauri::command]
 pub fn desktop_grade_recap(
